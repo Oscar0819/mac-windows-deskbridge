@@ -20,7 +20,10 @@ public enum Message: Equatable {
     case deactivate
     /// The cursor was pushed out of Windows towards the Mac; y is 0-65535 down the screen.
     case leave(y: UInt16)
-    case config(side: ScreenSide, macShortcuts: Bool)
+    case config(side: ScreenSide, macShortcuts: Bool, shareClipboard: Bool)
+    /// Clipboard text follows: this many bytes of UTF-8 in clipData messages.
+    case clipBegin(bytes: UInt32)
+    case clipData(Data)
     /// A better IPv4 address of this Mac, such as its wired one, in network byte order.
     case prefer([UInt8])
     case moveRelative(dx: Int16, dy: Int16)
@@ -41,7 +44,10 @@ public enum Message: Equatable {
         case .activate: put(UInt8(0x10))
         case .deactivate: put(UInt8(0x11))
         case .leave(let y): put(UInt8(0x12)); put(y)
-        case .config(let side, let keys): put(UInt8(0x13)); put(side.rawValue); put(UInt8(keys ? 1 : 0))
+        case .config(let side, let keys, let clip):
+            put(UInt8(0x13)); put(side.rawValue); put(UInt8(keys ? 1 : 0)); put(UInt8(clip ? 1 : 0))
+        case .clipBegin(let n): put(UInt8(0x15)); put(n)
+        case .clipData(let bytes): put(UInt8(0x16)); d.append(bytes)
         case .moveRelative(let x, let y): put(UInt8(0x20)); put(x); put(y)
         case .moveAbsolute(let x, let y): put(UInt8(0x21)); put(x); put(y)
         case .button(let b, let down): put(UInt8(0x22)); put(b); put(UInt8(down ? 1 : 0))
@@ -71,7 +77,9 @@ public enum Message: Equatable {
         case (0x10, 1): return .activate
         case (0x11, 1): return .deactivate
         case (0x12, 3): return .leave(y: get(1, UInt16.self))
-        case (0x13, 3): return ScreenSide(rawValue: b[1]).map { .config(side: $0, macShortcuts: b[2] != 0) }
+        case (0x13, 4): return ScreenSide(rawValue: b[1]).map { .config(side: $0, macShortcuts: b[2] != 0, shareClipboard: b[3] != 0) }
+        case (0x15, 5): return .clipBegin(bytes: get(1, UInt32.self))
+        case (0x16, 2...): return .clipData(Data(b[1...]))
         case (0x20, 5): return .moveRelative(dx: get(1, Int16.self), dy: get(3, Int16.self))
         case (0x21, 5): return .moveAbsolute(x: get(1, UInt16.self), y: get(3, UInt16.self))
         case (0x22, 3): return .button(b[1], down: b[2] != 0)

@@ -2,6 +2,7 @@ import AppKit
 import BridgeCore
 import Carbon.HIToolbox
 import CoreWLAN
+import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let router = InputRouter()
@@ -15,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem!
     private var state = BridgeServer.State.stopped
     private var notice: String?
+    private let clipboard = SharedClipboard()
+    private lazy var pairing = PairingWindow(server: server)
     /// Read from the tap thread.
     private let connectedLock = NSLock()
     private var connected = false
@@ -46,7 +49,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if remote { cursor.engage() } else { cursor.release(to: returnPoint) }
             returnPoint = nil
             if !remote { edge.pause(until: Double(DispatchTime.now().uptimeNanoseconds) / 1e9 + 0.3) }
-            DispatchQueue.main.async { self.refresh() }
+            DispatchQueue.main.async {
+                if remote, self.sharesClipboard, let text = self.clipboard.takeNew() {
+                    Log.write("sending clipboard text")
+                    server.sendText(text)
+                }
+                self.refresh()
+            }
+        }
+        server.receivedText = { [unowned self] text in
+            Log.write("received clipboard text")
+            DispatchQueue.main.async { if self.sharesClipboard { self.clipboard.put(text) } }
         }
         server.stateChanged = { [unowned self] s in
             var isConnected = false
@@ -62,12 +75,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         server.received = { [unowned self] m in
-            Log.write("received \(m)")
             guard case .leave(let y) = m, router.isRemote else { return }
+            Log.write("received leave(\(y))")
             returnPoint = edge.returnPoint(Double(y) / 65535)
             router.setRemote(false)
         }
-        UserDefaults.standard.register(defaults: ["side": Int(ScreenSide.right.rawValue), "macShortcuts": true, "speed": 1.0])
+        UserDefaults.standard.register(defaults: ["side": Int(ScreenSide.right.rawValue), "macShortcuts": true, "shareClipboard": true, "speed": 1.0])
         router.setSpeed(UserDefaults.standard.double(forKey: "speed"))
         edge.update(side: side)
         updateDisplays()
@@ -134,9 +147,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var side: ScreenSide { ScreenSide(rawValue: UInt8(clamping: UserDefaults.standard.integer(forKey: "side"))) ?? .none }
 
+    private var sharesClipboard: Bool { UserDefaults.standard.bool(forKey: "shareClipboard") }
+
     private func sendConfig() {
         Log.write("config: side \(side), shortcuts \(UserDefaults.standard.bool(forKey: "macShortcuts"))")
-        server.send(.config(side: side, macShortcuts: UserDefaults.standard.bool(forKey: "macShortcuts")))
+        server.send(.config(side: side, macShortcuts: UserDefaults.standard.bool(forKey: "macShortcuts"),
+                            shareClipboard: sharesClipboard))
     }
 
     /// If this Mac has a wired address on the PC's network and the PC came in over Wi-Fi, point it to the wired one.
@@ -190,6 +206,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "macShortcuts"), forKey: "macShortcuts")
         sendConfig()
     }
+
+    @objc private func toggleClipboard() {
+        UserDefaults.standard.set(!sharesClipboard, forKey: "shareClipboard")
+        sendConfig()
+    }
+
+    @objc private func allowClipboard() { clipboard.askPermission() }
+
+    @objc private func toggleLogin() {
+        let me = SMAppService.mainApp
+        do {
+            switch me.status {
+            case .enabled: try me.unregister()
+            case .requiresApproval: SMAppService.openSystemSettingsLoginItems()
+            default: try me.register()
+            }
+        } catch { NSApp.activate(ignoringOtherApps: true); NSAlert(error: error).runModal() }
+    }
+
+    @objc private func pairNew() { pairing.open() }
 
     private var statusText: String {
         if !tap.isRunning { return "손쉬운 사용 권한이 필요합니다" }
@@ -246,7 +282,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(speeds)
         add("윈도우에서 맥 단축키 사용", #selector(toggleShortcuts))
         menu.items.last?.state = UserDefaults.standard.bool(forKey: "macShortcuts") ? .on : .off
+        add("복사·붙여넣기 공유 (텍스트)", #selector(toggleClipboard))
+        menu.items.last?.state = sharesClipboard ? .on : .off
+        if sharesClipboard, !clipboard.mayRead { add("맥에서 복사한 글을 보내려면 붙여넣기를 ‘허용’으로 바꾸세요…", #selector(allowClipboard)) }
+        add("로그인할 때 자동 실행", #selector(toggleLogin))
+        menu.items.last?.state = switch SMAppService.mainApp.status { case .enabled: .on; case .requiresApproval: .mixed; default: .off }
         menu.addItem(.separator())
+        add("새 윈도우 PC 연결…", #selector(pairNew))
         add("윈도우 연결 정보…", #selector(showPairing))
         add("새 연결 키 만들기…", #selector(renewKey))
         menu.addItem(.separator())

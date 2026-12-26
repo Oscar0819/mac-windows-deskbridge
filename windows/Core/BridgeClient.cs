@@ -11,10 +11,21 @@ public sealed class BridgeClient(string host, int port, byte[] psk, Func<ScreenI
 {
     static readonly TimeSpan Silence = TimeSpan.FromSeconds(4);
     public event Action<ClientStatus>? StatusChanged;
+    /// <summary>Clipboard text from the Mac.</summary>
+    public event Action<string>? TextReceived;
     volatile System.Threading.Channels.ChannelWriter<byte[]>? outbox;
+    volatile bool sharesClipboard;
+    TextClip.Receiver clip = new();
 
     /// <summary>Tells the Mac the cursor was pushed out towards it. Safe from any thread; dropped when not connected.</summary>
     public void SendLeave(ushort y) => outbox?.TryWrite([(byte)MessageType.Leave, (byte)y, (byte)(y >> 8)]);
+
+    /// <summary>Sends clipboard text, unless sharing is off on the Mac. Safe from any thread; dropped when not connected.</summary>
+    public void SendText(string text)
+    {
+        if (!sharesClipboard || outbox is not { } o || TextClip.Messages(text) is not { } all) return;
+        foreach (var m in all) o.TryWrite(m);
+    }
 
     public async Task RunAsync(CancellationToken stop)
     {
@@ -63,6 +74,7 @@ public sealed class BridgeClient(string host, int port, byte[] psk, Func<ScreenI
             var hello = new byte[Handshake.HelloSize];
             await stream.ReadExactlyAsync(hello, limit.Token).ConfigureAwait(false);
             channel = hs.Finish(hello, psk);
+            clip = new();
 
             var s = screen();
             var info = new byte[17];
@@ -144,7 +156,10 @@ public sealed class BridgeClient(string host, int port, byte[] psk, Func<ScreenI
         {
             case (MessageType.Activate, 1): sink.Activate(); StatusChanged?.Invoke(ClientStatus.Controlling); break;
             case (MessageType.Deactivate, 1): sink.Deactivate(); StatusChanged?.Invoke(ClientStatus.Connected); break;
-            case (MessageType.Config, 3): sink.Configure((ScreenSide)m[1], m[2] != 0); break;
+            case (MessageType.Config, 4): sharesClipboard = m[3] != 0; sink.Configure((ScreenSide)m[1], m[2] != 0); break;
+            case (MessageType.ClipBegin or MessageType.ClipData, _):
+                if (clip.Take(m) is { } text && sharesClipboard) TextReceived?.Invoke(text);
+                break;
             case (MessageType.MoveRelative, 5): sink.MoveRelative(I16(1), I16(3)); break;
             case (MessageType.MoveAbsolute, 5): sink.MoveAbsolute(U16(1), U16(3)); break;
             case (MessageType.Button, 3): sink.Button(m[1], m[2] != 0); break;

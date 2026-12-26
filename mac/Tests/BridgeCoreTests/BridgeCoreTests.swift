@@ -16,7 +16,7 @@ import Testing
 @Test func messagesRoundTrip() {
     let all: [Message] = [
         .clientInfo(.init(left: -1920, top: 0, width: 4480, height: 1440)), .ping(7), .pong(.max), .activate, .deactivate,
-        .leave(y: 40000), .filler(1000), .prefer([192, 168, 0, 7]), .config(side: .left, macShortcuts: true),
+        .leave(y: 40000), .filler(1000), .prefer([192, 168, 0, 7]), .config(side: .left, macShortcuts: true, shareClipboard: true), .clipBegin(bytes: 70000), .clipData(Data([1, 2])),
         .moveRelative(dx: -3, dy: 900), .moveAbsolute(x: 65535, y: 2), .button(4, down: true),
         .scroll(dx: -120, dy: 1), .key(usage: 0xE7, down: false),
     ]
@@ -155,4 +155,22 @@ final class RouterRig {
     t.r.setSpeed(2); t.sent = []
     _ = t.r.handle(.move(dx: 3, dy: 0))
     #expect(t.sent == [.moveRelative(dx: 6, dy: 0)] || t.sent == [.moveRelative(dx: 6, dy: -1)])
+}
+
+@Test func clipboardTextSurvivesSplitting() {
+    var r = TextClip.Receiver()
+    let text = String(repeating: "한글 🎹 text\n", count: 3000)
+    let m = TextClip.messages(text)!
+    #expect(m.dropLast().allSatisfy { r.take($0) == nil } && r.take(m.last!) == text)
+    // An unfinished text is dropped when the next begins.
+    for x in m.prefix(5) { _ = r.take(x) }
+    let next = TextClip.messages("b")!
+    #expect(r.take(next[0]) == nil && r.take(next[1]) == "b")
+    #expect(r.take(.clipData(Data([65]))) == nil)
+    _ = r.take(.clipBegin(bytes: .max)); #expect(r.take(.clipData(Data([65]))) == nil)
+    _ = r.take(.clipBegin(bytes: 1)); #expect(r.take(.clipData(Data([0xFF]))) == nil)
+    #expect(TextClip.messages("") == nil && TextClip.messages(String(repeating: "a", count: TextClip.maxBytes + 1)) == nil)
+    let loose = "\u{1112}\u{1161}\u{11AB}"
+    _ = r.take(TextClip.messages(loose)![0])
+    #expect(r.take(TextClip.messages(loose)![1])?.unicodeScalars.count == 1)
 }

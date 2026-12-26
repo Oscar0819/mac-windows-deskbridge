@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import BridgeCore
@@ -83,4 +84,60 @@ private func connectWhenReady(_ port: UInt16) async throws -> SocketClient {
 
     good = nil
     #expect(dropped.wait(timeout: .now() + 2) == .success)
+}
+
+private struct PairClient {
+    let key = P256.KeyAgreement.PrivateKey(), nonce = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+    var mine: Data { key.publicKey.x963Representation }
+
+    /// Returns the number and channel, or nil when the server hangs up.
+    func start(_ s: SocketClient, reveal: Data? = nil) throws -> (String, SecureChannel)? {
+        s.write(Data("DBP1".utf8) + Pairing.commitment(clientKey: mine, clientNonce: nonce))
+        guard let hello = s.read(81) else { return nil }
+        let theirs = Data(hello.prefix(65)), theirNonce = Data(hello.suffix(16))
+        s.write(mine + (reveal ?? nonce))
+        return (Pairing.code(clientKey: mine, serverKey: theirs, clientNonce: nonce, serverNonce: theirNonce),
+                try Pairing.channel(key, clientKey: mine, serverKey: theirs, clientNonce: nonce, serverNonce: theirNonce, isServer: false))
+    }
+}
+
+@Test func pairingNeedsBothSidesAndAnOpenDoor() async throws {
+    let key = PairingKey.random(), port: UInt16 = 47912
+    let server = BridgeServer(port: port, psk: key)
+    server.start()
+    #expect(try PairClient().start(try await connectWhenReady(port)) == nil)  // not open
+
+    let events = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var last: PairingEvent?
+    let note: (PairingEvent) -> Void = { last = $0; events.signal() }
+    server.openPairing(note)
+
+    // A changed nonce breaks the promise made at the start; no number may appear.
+    let cheat = try await connectWhenReady(port)
+    _ = try PairClient().start(cheat, reveal: Data(count: 16))
+    #expect(cheat.read(1) == nil && last == nil)
+
+    var pc = try await connectWhenReady(port)
+    var (code, ch) = try #require(try PairClient().start(pc))
+    #expect(events.wait(timeout: .now() + 2) == .success && last == .code(code) && code.count == 6)
+    // The Mac agreeing alone must not release the key.
+    server.confirmPairing()
+    try await Task.sleep(for: .milliseconds(150))
+    var early = [UInt8](repeating: 0, count: 1)
+    #expect(recv(pc.fd, &early, 1, MSG_DONTWAIT) == -1)
+    pc.write(try ch.seal(Data([1])))
+    let head = try #require(pc.read(2)), body = try #require(pc.read(Int(head[0])))
+    #expect(try ch.open(body) == key.bytes)
+    pc.write(try ch.seal(Data([2])))
+    #expect(events.wait(timeout: .now() + 2) == .success && last == .paired)
+    #expect(try PairClient().start(try await connectWhenReady(port)) == nil)  // closed again
+
+    // Refused on the Mac: the PC gets nothing even though it agreed.
+    server.openPairing(note)
+    pc = try await connectWhenReady(port)
+    (code, ch) = try #require(try PairClient().start(pc))
+    #expect(events.wait(timeout: .now() + 2) == .success && last == .code(code))
+    pc.write(try ch.seal(Data([1])))
+    server.closePairing()
+    #expect(pc.read(1) == nil && events.wait(timeout: .now() + 2) == .success && last == .failed)
 }

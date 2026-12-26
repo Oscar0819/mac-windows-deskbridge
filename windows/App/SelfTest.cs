@@ -154,9 +154,35 @@ sealed partial class SelfTest : Form
         await Task.Delay(700);
         Check("no Start menu on release", Form.ActiveForm == this, Form.ActiveForm == this ? "still in front" : "lost the foreground");
 
+        TestClipboard();
+
         input.Activate();
         var now = Cursor.Position;
         input.MoveRelative(start.X - now.X, start.Y - now.Y);
+    }
+
+    /// <summary>Skipped when the clipboard holds something this could not put back.</summary>
+    void TestClipboard()
+    {
+        var before = Clipboard.GetDataObject();
+        var formats = before?.GetFormats(false) ?? [];
+        var plain = new[] { "UnicodeText", "Text", "OEMText", "Locale", "System.String" };
+        if (formats.Except(plain).Any()) { log.Add("skip clipboard: it holds more than plain text"); return; }
+        var text = Clipboard.ContainsText() ? Clipboard.GetText() : null;
+        try
+        {
+            var shared = new SharedClipboard();
+            Check("old clipboard stays here", shared.TakeNew() is null, "nothing taken");
+            shared.Put("맥에서\n온 글");
+            Check("clipboard from the Mac", Clipboard.GetText() == "맥에서\r\n온 글" && shared.TakeNew() is null, "stored, not sent back");
+            Clipboard.SetDataObject("copied here", true);
+            Check("clipboard to the Mac", shared.TakeNew() == "copied here" && shared.TakeNew() is null, "taken once");
+            var secret = new DataObject("a password");
+            secret.SetData("ExcludeClipboardContentFromMonitorProcessing", false, new MemoryStream(new byte[4]));
+            Clipboard.SetDataObject(secret, true);
+            Check("marked secrets stay here", shared.TakeNew() is null, "nothing taken");
+        }
+        finally { if (text is null) Clipboard.Clear(); else Clipboard.SetText(text); }
     }
 
     /// <summary>True only when input would land in this window and nowhere else.</summary>

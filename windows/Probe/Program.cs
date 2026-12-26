@@ -1,3 +1,4 @@
+// Probe pair <host> <port> pairs, agreeing to any number, and prints the key it got (for test servers only).
 // Runs the Windows client on any OS and prints what it would inject: Probe <host> <port> <key> [seconds] [bench]
 using DeskBridge;
 
@@ -10,6 +11,14 @@ if (missing.Count > 0) throw new Exception("unmapped: " + string.Join(",", missi
 
 SmoothCheck.Run();
 ShortcutCheck.Run();
+ClipCheck.Run();
+if (args is ["pair", var mac, var at])
+{
+    var (r, got) = await Pairing.RunAsync(mac, int.Parse(at), (code, _) => { Console.WriteLine("CODE " + code); return Task.FromResult(true); }, default);
+    Console.WriteLine($"{r} {(got is null ? "" : PairingKey.Format(got))}");
+    return;
+}
+if (args is ["find", var on]) { foreach (var a in await Pairing.FindAsync(int.Parse(on), default)) Console.WriteLine("FOUND " + a); return; }
 if (args.Length == 0) { Console.WriteLine("checks ok"); return; }
 
 var psk = PairingKey.Parse(args[2]) ?? throw new Exception("bad key");
@@ -17,6 +26,7 @@ var bench = args.Length > 4 && args[4] == "bench" ? new Bench() : null;
 var client = new BridgeClient(args[0], int.Parse(args[1]), psk, () => new(-1920, 0, 4480, 1440), bench is null ? new Printer() : bench);
 if (bench is null) client.StatusChanged += s => Console.WriteLine($"STATUS {s}");
 client.StatusChanged += s => { if (s == ClientStatus.Controlling) client.SendLeave(40000); };
+client.TextReceived += t => { Console.WriteLine($"TEXT {t.Length}"); client.SendText(t.Replace("\n", "\r\n")); };
 using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(args.Length > 3 ? double.Parse(args[3]) : 3));
 await client.RunAsync(stop.Token);
 bench?.Report();
@@ -216,5 +226,29 @@ static class ShortcutCheck
         s.Deactivate();
         var got = string.Join(" ", f.Log);
         if (got != "alt+tab alt+tab home home ctrl+click" || f.Minimized != 1 || f.Down.Count > 0) throw new Exception("sequence: " + got);
+    }
+}
+
+static class ClipCheck
+{
+    public static void Run()
+    {
+        var r = new TextClip.Receiver();
+        string? All(string t) { string? got = null; foreach (var m in TextClip.Messages(t)!) got = r.Take(m) ?? got; return got; }
+        var text = string.Concat(Enumerable.Repeat("한글 🎹 text\r\n", 3000));
+        if (All(text) != text.Replace("\r\n", "\n")) throw new Exception("text changed on the way");
+        foreach (var m in TextClip.Messages(text)!.Take(5)) r.Take(m);
+        if (All("b") != "b") throw new Exception("an unfinished text got in the way");
+        r.Take([0x15, 255, 255, 255, 255]);
+        if (r.Take([0x16, 65]) is not null) throw new Exception("accepted a huge text");
+        r.Take([0x15, 1, 0, 0, 0]);
+        if (r.Take([0x16, 0xFF]) is not null) throw new Exception("accepted broken UTF-8");
+        for (var i = 0; i < 50; i++)
+        {
+            var k = System.Security.Cryptography.RandomNumberGenerator.GetBytes(16);
+            var s = PairingKey.Format(k);
+            if (s.Length != 31 || !PairingKey.Parse(s)!.SequenceEqual(k)) throw new Exception("key text " + s);
+        }
+        if (Pairing.Range(0xC0A80105, 24).Count() != 254 || Pairing.Range(0x0A000105, 8).First() != 0x0A000101) throw new Exception("range");
     }
 }

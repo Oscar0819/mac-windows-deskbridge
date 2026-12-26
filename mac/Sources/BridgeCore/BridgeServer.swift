@@ -22,6 +22,13 @@ public final class BridgeServer {
     public var stateChanged: (State) -> Void = { _ in }
     /// Called on the server queue for messages from the connected PC that the server does not handle itself.
     public var received: (Message) -> Void = { _ in }
+    /// Called on the server queue with clipboard text from the connected PC.
+    public var receivedText: (String) -> Void = { _ in }
+    private var clip = TextClip.Receiver()
+    /// Set while a new PC may ask for the pairing key.
+    private var pairingEvent: ((PairingEvent) -> Void)?
+    private var pairing: PairingSession?
+    private var pairingRound = 0
     /// Called on the server queue when a peer fails to prove it has the key.
     public var rejected: () -> Void = {}
 
@@ -49,6 +56,53 @@ public final class BridgeServer {
             }
             self.active?.send(m)
         }
+    }
+
+    /// Sends clipboard text in the gaps between input messages.
+    public func sendText(_ s: String) {
+        guard let m = TextClip.messages(s) else { return }
+        queue.async { self.active?.sendBulk(m) }
+    }
+
+    /// Lets one new PC pair within two minutes. Events arrive on the server queue; paired and failed end it.
+    public func openPairing(_ event: @escaping (PairingEvent) -> Void) {
+        queue.async {
+            self.pairingEvent = nil
+            self.pairing?.end(.failed)
+            self.pairing = nil
+            self.pairingEvent = event
+            self.pairingRound += 1
+            let round = self.pairingRound
+            self.queue.asyncAfter(deadline: .now() + 120) { if self.pairingRound == round { self.finishPairing(.failed) } }
+        }
+    }
+
+    /// The person saw the same number on both screens.
+    public func confirmPairing() { queue.async { self.pairing?.agree() } }
+    public func closePairing() { queue.async { self.finishPairing(.failed) } }
+
+    private func finishPairing(_ e: PairingEvent) {
+        guard let event = pairingEvent else { return }
+        pairingEvent = nil
+        pairing?.end(.failed)
+        pairing = nil
+        event(e)
+    }
+
+    private func pair(_ c: NWConnection) {
+        guard pairingEvent != nil, pairing == nil else { c.cancel(); return }
+        let s = PairingSession(c, psk: psk, queue: queue)
+        pairing = s
+        s.event = { [weak self, weak s] e in
+            guard let self, let s, self.pairing === s else { return }
+            switch e {
+            case .code: self.pairingEvent?(e)
+            // Before a number was shown nothing was risked, so keep waiting for the real PC.
+            case .failed where !s.showedCode: self.pairing = nil
+            default: self.pairing = nil; self.finishPairing(e)
+            }
+        }
+        s.start()
     }
 
     private func startFiller() {
@@ -114,12 +168,17 @@ public final class BridgeServer {
             let old = self.active
             self.active = peer
             old?.close()
+            self.clip = .init()
             self.stateChanged(.connected(info))
         }
         peer.message = { [weak self, weak peer] m in
             guard let self, self.active === peer else { return }
-            self.received(m)
+            switch m {
+            case .clipBegin, .clipData: if let s = self.clip.take(m) { self.receivedText(s) }
+            default: self.received(m)
+            }
         }
+        peer.wantsPairing = { [weak self] in self?.pair($0) }
         peer.badKey = { [weak self] in self?.rejected() }
         peer.closed = { [weak self, weak peer] in
             guard let self, let peer else { return }
@@ -134,12 +193,14 @@ private final class Peer {
     private let conn: NWConnection, psk: PairingKey, queue: DispatchQueue
     private var channel: SecureChannel?
     private var isAuthenticated = false, isClosed = false, sending = false
-    private var outbox: [Message] = []
+    private var outbox: [Message] = [], bulk: ArraySlice<Message> = []
     private var lastReceived = DispatchTime.now()
     private var timer: DispatchSourceTimer?
     private var pingToken: UInt32 = 0
     var authenticated: (ClientInfo) -> Void = { _ in }
     var badKey: () -> Void = {}
+    /// Takes over the connection when the peer asks to pair instead.
+    var wantsPairing: (NWConnection) -> Void = { _ in }
     var message: (Message) -> Void = { _ in }
     var closed: () -> Void = {}
 
@@ -158,8 +219,20 @@ private final class Peer {
         t.setEventHandler { [weak self] in self?.tick() }
         t.resume()
         timer = t
-        read(Handshake.helloSize) { [weak self] hello in
+        read(4) { [weak self] magic in
             guard let self else { return }
+            guard magic == Pairing.magic else { self.readHello(magic); return }
+            self.isClosed = true
+            self.timer?.cancel()
+            self.closed()
+            self.wantsPairing(self.conn)
+        }
+    }
+
+    private func readHello(_ magic: Data) {
+        read(Handshake.helloSize - magic.count) { [weak self] rest in
+            guard let self else { return }
+            let hello = magic + rest
             let hs = Handshake()
             do { self.channel = try hs.finish(peerHello: hello, psk: self.psk, isServer: true) }
             catch { self.close(); return }
@@ -207,10 +280,21 @@ private final class Peer {
         flush()
     }
 
+    /// Replaces a text that is still being sent; the receiver starts over at the new beginning.
+    func sendBulk(_ m: [Message]) {
+        guard !isClosed, channel != nil else { return }
+        bulk = m[...]
+        flush()
+    }
+
     private func flush() {
-        guard !sending, !isClosed, !outbox.isEmpty else { return }
+        guard !sending, !isClosed, !outbox.isEmpty || !bulk.isEmpty else { return }
         var data = Data()
-        do { for m in outbox { data += try channel!.seal(m.encode()) } } catch { close(); return }
+        do {
+            for m in outbox { data += try channel!.seal(m.encode()) }
+            for m in bulk.prefix(8) { data += try channel!.seal(m.encode()) }
+        } catch { close(); return }
+        bulk = bulk.dropFirst(8)
         outbox.removeAll(keepingCapacity: true)
         sending = true
         conn.send(content: data, completion: .contentProcessed { [weak self] err in
@@ -254,10 +338,9 @@ private final class Peer {
     }
 
     private func read(_ n: Int, _ done: @escaping (Data) -> Void) {
-        conn.receive(minimumIncompleteLength: n, maximumLength: n) { [weak self] data, _, _, err in
+        conn.readExactly(n) { [weak self] data in
             guard let self, !self.isClosed else { return }
-            guard err == nil, let data, data.count == n else { self.close(); return }
-            done(data)
+            if let data { done(data) } else { self.close() }
         }
     }
 }

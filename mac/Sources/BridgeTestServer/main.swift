@@ -1,5 +1,6 @@
 // Interop check without touching real input: BridgeTestServer <port> <key>
 // Sends one of every message to the first client that authenticates, then exits.
+// With "pair" it instead lets a PC pair, agrees to any number, and exits.
 // With a fourth argument "bench", sends a mouse move every 8 ms for 7 s instead (see Probe);
 // a fifth argument picks the network service class, a sixth the fillers per second.
 import BridgeCore
@@ -15,6 +16,8 @@ var timer: DispatchSourceTimer?
 let classes: [String: NWParameters.ServiceClass] = ["besteffort": .bestEffort, "voice": .interactiveVoice]
 let server = BridgeServer(port: port, psk: key, serviceClass: classes[args.count > 4 ? args[4] : ""] ?? .interactiveVideo)
 server.fillersPerSecond = args.count > 5 ? Int(args[5])! : 500
+let sample = String(repeating: "한글 text\n", count: 15000)
+server.receivedText = { print("TEXT back, same: \($0 == sample)") }
 server.received = { print("RECEIVED \($0)") }
 server.rejected = { print("REJECTED"); exit(3) }
 server.stateChanged = { state in
@@ -35,13 +38,20 @@ server.stateChanged = { state in
         return
     }
     let script: [Message] = [
-        .config(side: .left, macShortcuts: true), .activate, .moveRelative(dx: -5, dy: 300), .moveAbsolute(x: 65535, y: 1), .button(0, down: true),
+        .config(side: .left, macShortcuts: true, shareClipboard: true), .activate, .moveRelative(dx: -5, dy: 300), .moveAbsolute(x: 65535, y: 1), .button(0, down: true),
         .button(0, down: false), .scroll(dx: -120, dy: 240), .key(usage: 0x04, down: true),
         .key(usage: 0x04, down: false), .key(usage: 0xE3, down: true), .deactivate,
     ]
     script.forEach(server.send)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { exit(0) }
+    server.sendText(sample)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { exit(0) }
 }
 setvbuf(stdout, nil, _IOLBF, 0)
 server.start()
+if args.count > 3, args[3] == "pair" {
+    server.openPairing { e in
+        print("PAIR \(e)")
+        if case .code = e { server.confirmPairing() } else { exit(e == .paired ? 0 : 4) }
+    }
+}
 dispatchMain()

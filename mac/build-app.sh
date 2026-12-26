@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Builds build/DeskBridge.app. A stable signature keeps the Accessibility permission across rebuilds.
+# Builds build/DeskBridge.app; with "install", moves it to /Applications and starts it.
+# A stable signature keeps the Accessibility permission across rebuilds.
 set -euo pipefail
 cd "$(dirname "$0")"
 swift build -c release --product DeskBridge
@@ -15,7 +16,7 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleName</key><string>DeskBridge</string>
 <key>CFBundleExecutable</key><string>DeskBridge</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleShortVersionString</key><string>0.3</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
@@ -26,3 +27,16 @@ id=$(security find-identity -v -p codesigning | awk '/Apple Development/{print $
 codesign --force --options runtime --sign "${id:--}" "$app"
 codesign --verify --strict "$app"
 echo "완료: $PWD/$app"
+
+if [[ "${1:-}" == install ]]; then
+  target=/Applications/DeskBridge.app
+  if [[ -e "$target" && "$(defaults read "$target/Contents/Info" CFBundleIdentifier 2>/dev/null)" != local.deskbridge.mac ]]; then
+    echo "$target 은(는) 다른 앱이라 설치하지 않았습니다."; exit 1
+  fi
+  pkill -x -f '.*/DeskBridge\.app/Contents/MacOS/DeskBridge.*' || true
+  sleep 1
+  rm -rf "$target"
+  mv "$app" "$target"   # a second copy with the same id would confuse login items
+  open "$target"
+  echo "설치: $target"
+fi

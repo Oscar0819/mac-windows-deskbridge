@@ -5,7 +5,9 @@ namespace DeskBridge;
 
 public enum MessageType : byte
 {
-    ClientInfo = 0x01, Ping = 0x02, Pong = 0x03, Activate = 0x10, Deactivate = 0x11, Leave = 0x12, Config = 0x13, Prefer = 0x14, Filler = 0x04,
+    ClientInfo = 0x01, Ping = 0x02, Pong = 0x03, Filler = 0x04,
+    Activate = 0x10, Deactivate = 0x11, Leave = 0x12, Config = 0x13, Prefer = 0x14,
+    ClipBegin = 0x15, ClipData = 0x16,
     MoveRelative = 0x20, MoveAbsolute = 0x21, Button = 0x22, Scroll = 0x23, Key = 0x30,
 }
 
@@ -49,6 +51,20 @@ public static class PairingKey
             if (bits >= 8) { bits -= 8; bytes.Add((byte)(acc >> bits)); }
         }
         return count == 26 && bytes.Count == 16 && (acc & 3) == 0 ? bytes.ToArray() : null;
+    }
+
+    public static string Format(byte[] key)
+    {
+        var text = new System.Text.StringBuilder();
+        int acc = 0, bits = 0;
+        void Put(int v) { if (text.Length % 6 == 5) text.Append('-'); text.Append(Alphabet[v & 31]); }
+        foreach (var b in key)
+        {
+            acc = (acc << 8 | b) & 0xFFFF;
+            for (bits += 8; bits >= 5; ) Put(acc >> (bits -= 5));
+        }
+        if (bits > 0) Put(acc << (5 - bits));
+        return text.ToString();
     }
 }
 
