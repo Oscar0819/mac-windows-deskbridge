@@ -45,3 +45,6 @@ dotnet publish windows/App -c Release -o windows/dist
 
 ## 네트워크
 윈도우 PC가 2.4GHz Wi-Fi를 쓰면 커서가 끊길 수 있다. 앱이 움직임을 고르게 펴고, 조작 중에는 약 4Mbps의 채움 데이터를 보내 무선 랜이 절전에 들어가지 않게 하지만 완전히 없애지는 못한다. 유선이나 5GHz를 권한다.
+
+## 라이선스
+[MIT](LICENSE)
