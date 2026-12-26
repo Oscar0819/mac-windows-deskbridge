@@ -2,7 +2,8 @@ namespace DeskBridge;
 
 sealed class MainForm : Form
 {
-    const int Port = 47800;
+    readonly int Port = 47800;
+    readonly string? rehearsal;  // test aid: where to write what happened; nothing else is saved
     readonly Label status = new() { AutoSize = true, MaximumSize = new Size(420, 0), Margin = new Padding(3, 3, 3, 12) };
     readonly Label number = new() { AutoSize = true, Font = new Font("Segoe UI", 30, FontStyle.Bold), Anchor = AnchorStyles.None, Visible = false };
     readonly Button same = new() { Text = "숫자가 같아요", AutoSize = true, Visible = false };
@@ -14,6 +15,11 @@ sealed class MainForm : Form
     readonly TextBox host = new() { Width = 300, PlaceholderText = "예: 192.168.0.10" };
     readonly TextBox key = new() { Width = 300, PlaceholderText = "맥 메뉴의 ‘윈도우 연결 정보’에 있는 키", UseSystemPasswordChar = true };
     readonly CheckBox login = new() { Text = "로그인할 때 자동 실행 (트레이)", AutoSize = true, Margin = new Padding(3, 12, 3, 3) };
+    readonly LinkLabel projection = new()
+    {
+        Text = "‘이 PC에 프로젝션’(무선 화면 수신)이 켜져 있어 커서가 끊길 수 있습니다. 쓰지 않으면 설정에서 ‘항상 꺼짐’으로 바꾸세요. 설정 열기",
+        AutoSize = true, MaximumSize = new Size(420, 0), Margin = new Padding(3, 12, 3, 3), Visible = false,
+    };
     readonly NotifyIcon tray = new() { Visible = true };
     readonly ToolStripMenuItem trayStatus = new() { Enabled = false }, trayToggle = new(), trayLogin = new("로그인할 때 자동 실행");
     readonly InputInjector raw = new();
@@ -22,12 +28,13 @@ sealed class MainForm : Form
     CancellationTokenSource? running, pairing;
     TaskCompletionSource<bool>? answer;
     ClientStatus? last;
-    bool quitting, explained, showing;
+    bool quitting, explained, showing, firstRun;
 
     public bool IsConfigured { get; }
 
-    public MainForm(bool preview = false)
+    public MainForm(bool preview = false, int rehearsalPort = 0, string? report = null)
     {
+        if (report is not null) (Port, rehearsal) = (rehearsalPort, report);
         injector = new SmoothSink(new ShortcutSink(raw, new FrontWindow()));
         Text = "DeskBridge";
         Font = new Font("Malgun Gothic", 10);
@@ -45,7 +52,7 @@ sealed class MainForm : Form
         fields.Controls.Add(key, 1, 1);
         FlowLayoutPanel Row(params Control[] c) { var p = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty }; p.Controls.AddRange(c); return p; }
         var rows = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, Padding = new Padding(18) };
-        foreach (var c in new Control[] { status, number, Row(same, cancel), Row(find, toggle), manual, fields, login }) rows.Controls.Add(c);
+        foreach (var c in new Control[] { status, number, Row(same, cancel), Row(find, toggle), manual, fields, login, projection }) rows.Controls.Add(c);
         Controls.Add(rows);
 
         var menu = new ContextMenuStrip();
@@ -61,9 +68,12 @@ sealed class MainForm : Form
         toggle.Click += (_, _) => Toggle();
         trayToggle.Click += (_, _) => Toggle();
         manual.LinkClicked += (_, _) => fields.Visible = !fields.Visible;
-        login.Click += (_, _) => SetAutostart(login.Checked);
+        login.Click += (_, _) => { if (!firstRun) SetAutostart(login.Checked); };  // on the first run it counts once connected
+        projection.LinkArea = new LinkArea(projection.Text.Length - 5, 5);
+        projection.LinkClicked += (_, _) => Projection.OpenSettings();
         trayLogin.Click += (_, _) => SetAutostart(!trayLogin.Checked);
-        VisibleChanged += (_, _) => { if (Visible) login.Checked = Autostart.Enabled; };
+        VisibleChanged += (_, _) => { if (Visible && !firstRun) login.Checked = Autostart.Enabled; if (Visible) CheckProjection(); };
+        Activated += (_, _) => CheckProjection();  // coming back from Settings
         FormClosing += (_, e) =>
         {
             if (quitting || e.CloseReason != CloseReason.UserClosing) { Shutdown(); return; }
@@ -78,20 +88,30 @@ sealed class MainForm : Form
         if (preview) { tray.Visible = false; return; }
         SmoothRunner.Start(injector);
         _ = Handle;  // the tray needs this thread's message loop even while the window was never shown
-        ShowStatus("맥 메뉴바의 DeskBridge에서 ‘새 윈도우 PC 연결…’을 연 다음 아래 버튼을 누르세요.", null);
-        if (Settings.Load() is { } s)
+        ShowStatus("맥에서 DeskBridge를 켜 두세요.", null);
+        if (rehearsal is null && Settings.Load() is { } s)
         {
             (host.Text, key.Text) = s;
             IsConfigured = true;
             Start(save: false);
+            Task.Run(Autostart.Refresh);
+        }
+        else
+        {
+            firstRun = login.Checked = true;
+            Shown += async (_, _) => await PairAsync(patient: true);
         }
     }
+
+    void Rehearse(string what) { if (rehearsal is not null) File.AppendAllText(rehearsal, what + "\n"); }
+
+    void CheckProjection() => Task.Run(() => { var on = Projection.Disturbs(); Post(() => projection.Visible = on); });
 
     public void SavePicture(string path)
     {
         ShowStatus("맥 화면에도 같은 숫자가 보이나요? 다르면 다른 기기가 끼어든 것이니 취소하세요.", null);
         number.Text = "123 456";
-        number.Visible = same.Visible = cancel.Visible = fields.Visible = true;
+        number.Visible = same.Visible = cancel.Visible = projection.Visible = login.Checked = true;
         Show();
         Application.DoEvents();
         using var bmp = new Bitmap(Width, Height);
@@ -131,26 +151,38 @@ sealed class MainForm : Form
     }
 
     /// <summary>Finds the Mac that is waiting for a new PC, compares the number, and stores the key it hands over.</summary>
-    async Task PairAsync()
+    /// <param name="patient">Keeps looking for ten minutes, so the Mac can be started later.</param>
+    async Task PairAsync(bool patient = false)
     {
         var stop = pairing = new CancellationTokenSource();
         find.Enabled = toggle.Enabled = trayToggle.Enabled = false;
         cancel.Visible = true;
         try
         {
-            status.Text = "같은 네트워크에서 맥을 찾는 중…";
+            status.Text = patient ? "맥을 찾는 중입니다. 맥에서도 DeskBridge를 켜 두세요. 찾으면 두 화면에 숫자가 나옵니다."
+                : "같은 네트워크에서 맥을 찾는 중…";
+            Rehearse("looking");
+            var until = DateTime.UtcNow + (patient ? TimeSpan.FromMinutes(10) : TimeSpan.Zero);
             var result = PairResult.NotWaiting;
             var macs = await Pairing.FindAsync(Port, stop.Token);
-            foreach (var mac in macs)
+            while (true)
             {
-                (result, var psk) = await Pairing.RunAsync(mac, Port, AskAsync, stop.Token);
-                if (psk is not null)
+                foreach (var mac in macs)
                 {
-                    Stop();
-                    (host.Text, key.Text) = (mac, PairingKey.Format(psk));
-                    Start(save: true);
+                    (result, var psk) = await Pairing.RunAsync(mac, Port, AskAsync, stop.Token);
+                    if (psk is not null)
+                    {
+                        Stop();
+                        (host.Text, key.Text) = (mac, PairingKey.Format(psk));
+                        Start(save: true);
+                        if (firstRun) { firstRun = false; if (login.Checked && rehearsal is null) SetAutostart(true); }
+                    }
+                    if (result != PairResult.NotWaiting) break;
                 }
-                if (result != PairResult.NotWaiting) break;
+                if (result != PairResult.NotWaiting || DateTime.UtcNow >= until) break;
+                await Task.Delay(3000, stop.Token);
+                macs = await Pairing.FindAsync(Port, stop.Token);
+                Rehearse($"looked again: {macs.Count}");
             }
             if (result == PairResult.Refused) status.Text = "연결하지 않았습니다. 맥에서 취소했거나 시간이 지났습니다.";
             else if (result == PairResult.NotWaiting)
@@ -178,6 +210,7 @@ sealed class MainForm : Form
             number.Visible = same.Visible = true;
             status.Text = "맥 화면에도 같은 숫자가 보이나요? 다르면 다른 기기가 끼어든 것이니 취소하세요.";
             Reveal();
+            if (rehearsal is not null) { Rehearse("number " + number.Text); same.PerformClick(); }
         });
         var yes = await reply.Task.ConfigureAwait(false);
         Post(() => { same.Visible = false; status.Text = "맥에서도 ‘숫자가 같아요’를 누르세요."; });
@@ -193,7 +226,7 @@ sealed class MainForm : Form
             ShowStatus(address.Length == 0 ? "맥 주소를 입력하세요." : "연결 키 형식이 맞지 않습니다. 26자를 다시 확인하세요.", null);
             return;
         }
-        if (save)
+        if (save && rehearsal is null)
         {
             try { Settings.Save(address, key.Text.Trim()); }
             catch (Exception e) { MessageBox.Show(this, "설정을 저장하지 못했습니다: " + e.Message); }
@@ -213,6 +246,8 @@ sealed class MainForm : Form
         client.StatusChanged += s => Post(() =>
         {
             if (running != stop) return;
+            Rehearse($"status {s}");
+            if (rehearsal is not null && s == ClientStatus.Connected) { Quit(); return; }
             // Control just went back to the Mac: take along what was copied here.
             if (last == ClientStatus.Controlling && s == ClientStatus.Connected && clipboard.TakeNew() is { } text)
             {

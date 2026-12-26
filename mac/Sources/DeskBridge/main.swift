@@ -19,16 +19,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let clipboard = SharedClipboard()
     private lazy var screen = ScreenWindow(server: server, router: router)
     private lazy var pairing = PairingWindow(server: server)
+    private lazy var setup = SetupWindow(server: server)
     /// Read from the tap thread.
     private let connectedLock = NSLock()
     private var connected = false
 
     func applicationDidFinishLaunching(_: Notification) {
+        guard inGoodPlace() else { NSApp.terminate(nil); return }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
 
+        // Without a key this Mac never ran DeskBridge. Stays pending until the guide is finished.
+        if !KeyStore.exists { UserDefaults.standard.set(true, forKey: "setupPending") }
         do { key = try KeyStore.load() } catch {
             let a = NSAlert(error: error)
             a.runModal()
@@ -110,7 +114,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ws.addObserver(forName: n, object: nil, queue: nil) { [unowned self] _ in router.setRemote(false) }
         }
 
-        AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        setup.askPermission = { [unowned self] in askPermission(); openAccessibility() }
+        setup.sideChosen = { [unowned self] in setSide($0) }
+        setup.finished = { [unowned self] login in
+            UserDefaults.standard.set(false, forKey: "setupPending")
+            if login, SMAppService.mainApp.status != .enabled { toggleLogin() }
+        }
+        if setupPending { openSetup() } else { askPermission() }
         checkPermission()
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [unowned self] _ in checkPermission() }
         refresh()
@@ -150,6 +160,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tap.stop()
         server?.drain()
         cursor.release()
+    }
+
+    private var setupPending: Bool { UserDefaults.standard.bool(forKey: "setupPending") }
+
+    @objc private func openSetup() { updateSetup(); setup.open(side: side) }
+
+    private func updateSetup() {
+        var isConnected = false
+        if case .connected = state { isConnected = true }
+        setup.update(permission: tap.isRunning, connected: isConnected)
+    }
+
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if setupPending { openSetup() }
+        return false
+    }
+
+    /// Asking also puts DeskBridge in the list of System Settings.
+    private func askPermission() {
+        AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+    }
+
+    /// Permission and login item belong to the app's location, so it must not run from the disk image or Downloads.
+    private func inGoodPlace() -> Bool {
+        let path = Bundle.main.bundlePath
+        guard ["/AppTranslocation/", "/Volumes/", "/Downloads/"].contains(where: path.contains) else { return true }
+        let a = NSAlert()
+        a.messageText = "DeskBridge를 응용 프로그램 폴더로 옮겨 주세요"
+        a.informativeText = "DeskBridge를 응용 프로그램 폴더로 끌어 놓은 다음, 그 폴더에서 다시 여세요."
+        a.addButton(withTitle: "응용 프로그램 폴더 열기")
+        a.addButton(withTitle: "닫기")
+        NSApp.activate(ignoringOtherApps: true)
+        if a.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications")) }
+        return false
     }
 
     private func checkPermission() {
@@ -216,7 +260,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func chooseSide(_ sender: NSMenuItem) {
-        UserDefaults.standard.set(sender.tag, forKey: "side")
+        setSide(ScreenSide(rawValue: UInt8(clamping: sender.tag)) ?? .none)
+    }
+
+    private func setSide(_ s: ScreenSide) {
+        UserDefaults.standard.set(Int(s.rawValue), forKey: "side")
         edge.update(side: side)
         router.update(side: side)
         sendConfig()
@@ -259,6 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refresh() {
+        updateSetup()
         let remote = router.isRemote
         var symbol = "display.trianglebadge.exclamationmark"
         if tap.isRunning, case .connected = state { symbol = remote ? "display.2" : "display" }
@@ -309,6 +358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("로그인할 때 자동 실행", #selector(toggleLogin))
         menu.items.last?.state = switch SMAppService.mainApp.status { case .enabled: .on; case .requiresApproval: .mixed; default: .off }
         menu.addItem(.separator())
+        add("처음 설정 안내…", #selector(openSetup))
         add("새 윈도우 PC 연결…", #selector(pairNew))
         add("윈도우 연결 정보…", #selector(showPairing))
         add("새 연결 키 만들기…", #selector(renewKey))
@@ -379,7 +429,28 @@ if let i = CommandLine.arguments.firstIndex(of: "--login-item"), i + 1 < Command
 }
 
 let app = NSApplication.shared
+if let i = CommandLine.arguments.firstIndex(of: "--setup-pictures"), i + 1 < CommandLine.arguments.count {  // test aid
+    let w = SetupWindow(server: BridgeServer(psk: .random()))
+    w.savePicture(CommandLine.arguments[i + 1] + "/setup1.png", number: nil)
+    w.savePicture(CommandLine.arguments[i + 1] + "/setup2.png", number: "123 456")
+    exit(0)
+}
 let delegate = AppDelegate()
 app.delegate = delegate
+if let i = CommandLine.arguments.firstIndex(of: "--rehearse"), i + 1 < CommandLine.arguments.count {
+    // Test aid: the first run on another port with a throwaway key; changes no settings and takes no input.
+    app.delegate = nil
+    let server = BridgeServer(port: UInt16(CommandLine.arguments[i + 1])!, psk: .random())
+    let w = SetupWindow(server: server)
+    server.stateChanged = { s in DispatchQueue.main.async {
+        print("state \(s)")
+        if case .connected = s { w.update(permission: true, connected: true); DispatchQueue.main.asyncAfter(deadline: .now() + 2) { exit(0) } }
+    } }
+    server.start()
+    w.update(permission: true, connected: false)
+    w.open(side: .right, quietly: true)
+    Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in w.rehearse() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 45) { print("nobody came"); exit(1) }
+}
 app.setActivationPolicy(.accessory)
 app.run()

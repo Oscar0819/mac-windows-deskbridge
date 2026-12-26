@@ -23,6 +23,16 @@ static class Program
             new MainForm(preview: true).SavePicture(png);
             return;
         }
+        if (args is ["--rehearse", var port, var happened])  // a first run against a test Mac, saving nothing
+        {
+            ApplicationConfiguration.Initialize();
+            using var form1 = new MainForm(rehearsalPort: int.Parse(port), report: happened);
+            form1.Show();
+            using var limit = new System.Windows.Forms.Timer { Interval = 40_000, Enabled = true };
+            limit.Tick += (_, _) => Application.ExitThread();
+            Application.Run();
+            return;
+        }
         using var single = new Mutex(true, "DeskBridge.SingleInstance", out var first);
         using var show = new EventWaitHandle(false, EventResetMode.AutoReset, "DeskBridge.Show");
         if (!first) { show.Set(); return; }  // bring up the window of the one that is running

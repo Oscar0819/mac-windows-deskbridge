@@ -48,6 +48,8 @@ sealed partial class SelfTest : Form
         log.Add($"screen {screen}, dpi {DeviceDpi}");
 
         input.MoveRelative(50, 50);
+        Check("projection hint", Projection.Disturbs(true, ["Realtek", "Microsoft Wi-Fi Direct Virtual Adapter #6"])
+            && !Projection.Disturbs(false, ["Microsoft Wi-Fi Direct Virtual Adapter #6"]) && !Projection.Disturbs(true, ["Realtek"]), "three cases");
         Check("ignored while inactive", Cursor.Position == start, $"{Cursor.Position}");
         input.Activate();
 

@@ -5,6 +5,8 @@ import Foundation
 enum KeyStore {
     private static let url = URL.applicationSupportDirectory.appending(path: "DeskBridge/pairing-key")
 
+    static var exists: Bool { FileManager.default.fileExists(atPath: url.path) }
+
     static func load() throws -> PairingKey {
         if let s = try? String(contentsOf: url, encoding: .utf8), let k = PairingKey(s) { return k }
         return try renew()

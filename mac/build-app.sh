@@ -1,13 +1,15 @@
 #!/bin/zsh
-# Builds build/DeskBridge.app; with "install", moves it to /Applications and starts it.
+# Builds build/DeskBridge.app; with "install", moves it to /Applications and starts it;
+# with "dmg", builds for Apple and Intel Macs and packs it for download.
 # A stable signature keeps the Accessibility permission across rebuilds.
 set -euo pipefail
 cd "$(dirname "$0")"
-swift build -c release --product DeskBridge
+arch=(); [[ "${1:-}" != dmg ]] || arch=(--arch arm64 --arch x86_64)
+swift build -c release --product DeskBridge $arch
 app=build/DeskBridge.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
-cp "$(swift build -c release --show-bin-path)/DeskBridge" "$app/Contents/MacOS/"
+cp "$(swift build -c release $arch --show-bin-path)/DeskBridge" "$app/Contents/MacOS/"
 cat > "$app/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -39,4 +41,16 @@ if [[ "${1:-}" == install ]]; then
   mv "$app" "$target"   # a second copy with the same id would confuse login items
   open "$target"
   echo "설치: $target"
+fi
+
+if [[ "${1:-}" == dmg ]]; then
+  archs=$(lipo -archs "$app/Contents/MacOS/DeskBridge")
+  [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || { echo "두 종류의 맥용으로 빌드되지 않았습니다: $archs"; exit 1; }
+  stage=$(mktemp -d)
+  cp -R "$app" "$stage/"
+  ln -s /Applications "$stage/Applications"
+  rm -f build/DeskBridge.dmg
+  hdiutil create -quiet -volname DeskBridge -srcfolder "$stage" -format UDZO build/DeskBridge.dmg
+  rm -rf "$stage"
+  echo "배포 파일: $PWD/build/DeskBridge.dmg"
 fi
