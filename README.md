@@ -4,7 +4,17 @@ Control a Windows PC with your Mac's keyboard and mouse. Push the cursor past th
 
 맥의 키보드와 마우스로 옆에 있는 윈도우 PC를 조작한다. 커서를 맥 화면 끝으로 밀면 윈도우로 넘어가고, 윈도우에서도 ⌘C, ⌘Tab 같은 맥 단축키와 한/영 전환을 쓸 수 있다.
 
-> 개발 초기 단계다. 맥 한 대와 윈도우 11 PC 한 대에서만 확인했다. 설치 파일은 없고 직접 빌드해야 한다.
+> 개발 초기 단계다. 맥 한 대와 윈도우 11 PC 한 대에서만 확인했다.
+
+## 내려받기
+[최신 배포판](https://github.com/Oscar0819/mac-windows-deskbridge/releases/latest)에서 두 파일을 받는다. 맥은 macOS 14 이상, 윈도우는 10/11 x64용이다.
+
+- **맥**: `DeskBridge.dmg`를 열어 DeskBridge를 응용 프로그램 폴더로 끌어 놓고, 그 폴더에서 연다. 새 버전으로 바꾸면 손쉬운 사용 권한을 다시 허용해야 할 수 있다.
+- **윈도우**: `DeskBridge.exe`를 실행한다. .NET은 따로 설치하지 않아도 된다.
+
+두 파일 모두 유료 개발자 서명이 없어 처음 열 때 경고가 나올 수 있다. 이 저장소에서 받은 파일이 맞을 때만 연다. 맥은 시스템 설정의 개인정보 보호 및 보안에서 "그래도 열기", 윈도우는 "추가 정보"의 "실행"을 고른다. 경고를 넘기고 싶지 않으면 아래 방법으로 직접 빌드한다. 파일은 GitHub Actions가 공개된 코드로 만든다.
+
+The downloads are not signed with a paid developer certificate, so macOS and Windows may warn on first launch. The app's interface is in Korean.
 
 ## 보안
 - 두 PC는 같은 네트워크에서 직접 통신하고, 입력은 AES-256-GCM으로 암호화한다. 자세한 내용은 [PROTOCOL.md](PROTOCOL.md)에 있다. 외부 보안 검토는 받지 않았다.
@@ -12,7 +22,7 @@ Control a Windows PC with your Mac's keyboard and mouse. Push the cursor past th
 - 연결 키를 아는 사람은 맥에 윈도우 PC인 것처럼 접속해 전달되는 입력을 받을 수 있다. 키를 공유하지 않는다.
 - 로그에는 연결과 전환 상태만 남기고, 누른 키는 남기지 않는다.
 
-## 맥
+## 맥 (직접 빌드)
 ```
 mac/build-app.sh install
 ```
@@ -29,7 +39,7 @@ mac/build-app.sh install
 ```
 dotnet publish windows/App -c Release -o windows/dist
 ```
-`windows/dist/DeskBridge.exe`를 원하는 폴더에 두고 실행한다. 창을 닫아도 트레이에서 계속 실행된다. 윈도우 10/11 x64용이며 .NET 10 데스크톱 런타임이 필요하다.
+`windows/dist/DeskBridge.exe`를 원하는 폴더에 두고 실행한다. 창을 닫아도 트레이에서 계속 실행된다. 이렇게 빌드한 파일에는 .NET 10 데스크톱 런타임이 필요하다.
 
 ## 처음 설정
 1. 맥에서 DeskBridge를 켠다. 안내 창에서 손쉬운 사용 권한을 허용하고, 윈도우 화면이 맥의 어느 쪽에 있는지 고른다.
