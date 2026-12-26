@@ -105,7 +105,7 @@ sealed class MainForm : Form
 
     void Rehearse(string what) { if (rehearsal is not null) File.AppendAllText(rehearsal, what + "\n"); }
 
-    void CheckProjection() => Task.Run(() => { var on = Projection.Disturbs(); Post(() => projection.Visible = on); });
+    void CheckProjection() { if (tray.Visible) Task.Run(() => { var on = Projection.Disturbs(); Post(() => projection.Visible = on); }); }
 
     public void SavePicture(string path)
     {
