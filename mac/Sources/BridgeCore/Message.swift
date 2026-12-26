@@ -33,6 +33,14 @@ public enum Message: Equatable {
     case button(UInt8, down: Bool)
     case scroll(dx: Int16, dy: Int16)
     case key(usage: UInt16, down: Bool)
+    /// The Mac wants to see the Windows screen, or no longer does.
+    case view(Bool)
+    /// First message on the separate screen connection: the captured display within the Windows desktop.
+    case screenInfo(ClientInfo)
+    /// Part of one H.264 picture (Annex B).
+    case picture(Data, isLast: Bool, isKey: Bool)
+    /// The Mac has a whole picture; the PC keeps only a few on the way.
+    case gotPicture
 
     public func encode() -> Data {
         var d = Data()
@@ -56,6 +64,10 @@ public enum Message: Equatable {
         case .button(let b, let down): put(UInt8(0x22)); put(b); put(UInt8(down ? 1 : 0))
         case .scroll(let x, let y): put(UInt8(0x23)); put(x); put(y)
         case .key(let u, let down): put(UInt8(0x30)); put(u); put(UInt8(down ? 1 : 0))
+        case .view(let on): put(UInt8(0x18)); put(UInt8(on ? 1 : 0))
+        case .screenInfo(let i): put(UInt8(0x40)); put(i.left); put(i.top); put(i.width); put(i.height)
+        case .picture(let part, let last, let key): put(UInt8(0x41)); put(UInt8((last ? 1 : 0) | (key ? 2 : 0))); d.append(part)
+        case .gotPicture: put(UInt8(0x42))
         }
         return d
     }
@@ -88,6 +100,12 @@ public enum Message: Equatable {
         case (0x21, 5): return .moveAbsolute(x: get(1, UInt16.self), y: get(3, UInt16.self))
         case (0x22, 3): return .button(b[1], down: b[2] != 0)
         case (0x23, 5): return .scroll(dx: get(1, Int16.self), dy: get(3, Int16.self))
+        case (0x18, 2): return .view(b[1] != 0)
+        case (0x40, 17):
+            return .screenInfo(.init(left: get(1, Int32.self), top: get(5, Int32.self),
+                                     width: get(9, Int32.self), height: get(13, Int32.self)))
+        case (0x41, 3...): return .picture(Data(b[2...]), isLast: b[1] & 1 != 0, isKey: b[1] & 2 != 0)
+        case (0x42, 1): return .gotPicture
         case (0x30, 4): return .key(usage: get(1, UInt16.self), down: b[3] != 0)
         default: return nil
         }

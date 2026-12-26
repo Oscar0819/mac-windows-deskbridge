@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var state = BridgeServer.State.stopped
     private var notice: String?
     private let clipboard = SharedClipboard()
+    private lazy var screen = ScreenWindow(server: server, router: router)
     private lazy var pairing = PairingWindow(server: server)
     /// Read from the tap thread.
     private let connectedLock = NSLock()
@@ -54,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     Log.write("sending clipboard text")
                     server.sendText(text)
                 }
+                self.screen.modeChanged(remote: remote)
                 self.refresh()
             }
         }
@@ -71,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async {
                 self.state = s
                 if isConnected { self.notice = nil }
+                if case .connected(let info) = s { self.screen.desktop = info } else { self.screen.desktop = nil }
                 self.refresh()
             }
         }
@@ -96,6 +99,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         server.rejected = { [unowned self] in
             DispatchQueue.main.async { self.notice = "연결 키가 다른 접속을 거절했습니다"; self.refresh() }
         }
+        screen.entered = { [unowned self] in
+            if sharesClipboard, let text = clipboard.takeNew() { Log.write("sending clipboard text"); server.sendText(text) }
+        }
         server.start()
 
         let ws = NSWorkspace.shared.notificationCenter
@@ -108,6 +114,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         checkPermission()
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [unowned self] _ in checkPermission() }
         refresh()
+        if CommandLine.arguments.contains("--view") { DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+            // Test aid: shows the window for 25 seconds without taking the front.
+            self.screen.open(quietly: true)
+            for s in stride(from: 4.0, to: 25, by: 2) { DispatchQueue.main.asyncAfter(deadline: .now() + s) { Log.write("view check: \(self.screen.check())") } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { self.screen.close() }
+        } }
         if CommandLine.arguments.contains("--drive") { DispatchQueue.global().asyncAfter(deadline: .now() + 8) { self.drive() } }
     }
 
@@ -269,6 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         if case .connected = state, tap.isRunning { add("윈도우로 전환 (⌃⌥⌘Space)", #selector(switchToWindows)) }
         add("맥으로 바로 돌아오기: ⌃⌥⌘Esc")
+        if case .connected = state { add("윈도우 화면 보기", #selector(openScreen)) }
         menu.addItem(.separator())
         let place = NSMenuItem(title: "윈도우 화면 위치", action: nil, keyEquivalent: "")
         let places = NSMenu()
@@ -303,6 +316,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let quit = NSMenuItem(title: "DeskBridge 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
     }
+
+    @objc private func openScreen() { screen.open() }
 
     @objc private func switchToWindows() { router.setRemote(true) }
 

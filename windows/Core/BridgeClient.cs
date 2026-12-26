@@ -16,6 +16,8 @@ public sealed class BridgeClient(string host, int port, byte[] psk, Func<ScreenI
 
     /// <summary>Clipboard text from the Mac.</summary>
     public event Action<string>? TextReceived;
+    /// <summary>The address of the Mac that wants to see this screen, or null when it no longer does.</summary>
+    public event Action<string?>? ViewWanted;
     volatile System.Threading.Channels.ChannelWriter<byte[]>? outbox;
     volatile bool sharesClipboard;
     TextClip.Receiver clip = new();
@@ -122,6 +124,7 @@ public sealed class BridgeClient(string host, int port, byte[] psk, Func<ScreenI
                     switching = true;
                     return stage;
                 }
+                else if (m[0] == (byte)MessageType.View && m.Length == 2) ViewWanted?.Invoke(m[1] != 0 ? target : null);
                 else Dispatch(m);
             }
         }
@@ -133,6 +136,7 @@ public sealed class BridgeClient(string host, int port, byte[] psk, Func<ScreenI
         finally
         {
             outbox = null;
+            ViewWanted?.Invoke(null);
             over.Cancel();
             await writer.ConfigureAwait(false);
             channel?.Dispose();

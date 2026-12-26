@@ -141,3 +141,70 @@ private struct PairClient {
     server.closePairing()
     #expect(pc.read(1) == nil && events.wait(timeout: .now() + 2) == .success && last == .failed)
 }
+
+@Test func screenComesOverItsOwnConnection() async throws {
+    let key = PairingKey.random(), port: UInt16 = 47913
+    let server = BridgeServer(port: port, psk: key)
+    let info = ClientInfo(left: 0, top: 0, width: 1920, height: 1080)
+    let connected = DispatchSemaphore(value: 0), opened = DispatchSemaphore(value: 0), got = DispatchSemaphore(value: 0), closed = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var picture = Data()
+    server.stateChanged = { if $0 == .connected(info) { connected.signal() } }
+    server.screenOpened = { if $0 == info { opened.signal() } }
+    server.pictureReceived = { d, k in if k { picture = d; got.signal() } }
+    server.screenClosed = { closed.signal() }
+    server.start()
+
+    let main = try await connectWhenReady(port)
+    var ch = try #require(try main.handshake(key))
+    main.write(try ch.seal(Message.clientInfo(info).encode()))
+    #expect(connected.wait(timeout: .now() + 2) == .success)
+
+    // Nobody asked to see it yet, so it is turned away.
+    let early = try await connectWhenReady(port)
+    var ech = try #require(try early.handshake(key))
+    early.write(try ech.seal(Message.screenInfo(info).encode()))
+    while try early.next(&ech) != nil {}
+    #expect(opened.wait(timeout: .now()) == .timedOut)
+
+    server.viewScreen(true)
+    var asked = false
+    while !asked, let m = try main.next(&ch) { asked = m == .view(true) }
+    #expect(asked)
+    let video = try await connectWhenReady(port)
+    var vch = try #require(try video.handshake(key))
+    video.write(try vch.seal(Message.screenInfo(info).encode()))
+    #expect(opened.wait(timeout: .now() + 2) == .success)
+    let part = Data((0..<60000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+    video.write(try vch.seal(Message.picture(part, isLast: false, isKey: true).encode()))
+    video.write(try vch.seal(Message.picture(part, isLast: true, isKey: true).encode()))
+    #expect(got.wait(timeout: .now() + 2) == .success && picture == part + part)
+    var acked = false
+    while !acked, let m = try video.next(&vch) { acked = m == .gotPicture }
+    #expect(acked)
+    // Input still flows on the first connection, and closing the view ends only the second.
+    server.viewScreen(false)
+    #expect(closed.wait(timeout: .now() + 2) == .success)
+    server.send(.activate)
+    var active = false
+    while !active, let m = try main.next(&ch) { active = m == .activate }
+    #expect(active)
+}
+
+@Test func splitsPicturesAndMapsPoints() {
+    let s = Data([0, 0, 0, 1, 9, 16, 0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 0, 0, 3, 1, 7])
+    let p = H264.split(s)
+    #expect(p.sps == Data([0x67, 1, 2]) && p.pps == Data([0x68, 3]))
+    #expect(p.body == Data([0, 0, 0, 6, 0x65, 0, 0, 3, 1, 7]))
+    #expect(H264.split(Data([1, 2])).body.isEmpty)
+
+    let one = ClientInfo(left: 0, top: 0, width: 1920, height: 1080)
+    let m = ViewMap(desktop: one, shown: one)
+    #expect(m.point(x: 0, y: 0, viewWidth: 960, viewHeight: 540)! == (0, 0))
+    #expect(m.point(x: 2000, y: 2000, viewWidth: 960, viewHeight: 540)! == (65535, 65535))
+    // Bars above and below in a square view.
+    #expect(m.point(x: 500, y: 200, viewWidth: 1000, viewHeight: 1000)!.y == 0)
+    #expect(abs(Int(m.point(x: 500, y: 500, viewWidth: 1000, viewHeight: 1000)!.y) - 32768) < 40)
+    // The second display of a two-screen desktop.
+    let two = ViewMap(desktop: .init(left: -1920, top: 0, width: 3840, height: 1080), shown: one)
+    #expect(abs(Int(two.point(x: 0, y: 0, viewWidth: 1920, viewHeight: 1080)!.x) - 32768) < 40)
+}

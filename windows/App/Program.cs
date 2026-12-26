@@ -11,6 +11,12 @@ static class Program
             Application.Run(new SelfTest(report));
             return;
         }
+        if (args is ["--capturetest", var numbers])
+        {
+            ApplicationConfiguration.Initialize();
+            CaptureTest.Run(numbers);
+            return;
+        }
         if (args is ["--picture", var png])  // draws the window without connecting, to check its layout
         {
             ApplicationConfiguration.Initialize();

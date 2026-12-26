@@ -13,6 +13,14 @@ public final class BridgeServer {
     private var listener: NWListener?
     private var active: Peer?
     private var pending: [Peer] = []
+    /// The PC's second connection, which carries only its screen, so pictures never hold up input.
+    private var screen: Peer?
+    private var wantsScreen = false
+    private var picture = Data()
+    /// Called on the server queue.
+    public var screenOpened: (ClientInfo) -> Void = { _ in }
+    public var pictureReceived: (_ annexB: Data, _ isKey: Bool) -> Void = { _, _ in }
+    public var screenClosed: () -> Void = {}
     /// While the mouse moves on Windows or is about to get there, this many 1 KB fillers per second go along. A Wi-Fi
     /// adapter that sees little traffic dozes and gets moves in 100 ms clumps; about 4 Mbit/s keeps it awake.
     public var fillersPerSecond = 500
@@ -49,12 +57,21 @@ public final class BridgeServer {
     public func send(_ m: Message) {
         queue.async {
             switch m {
-            case .activate, .moveRelative: self.fill(for: 2)
+            case .activate, .moveRelative, .moveAbsolute: self.fill(for: 2)
             // The cursor often comes straight back.
             case .deactivate: self.fillUntil = min(self.fillUntil, .now() + 1)
             default: break
             }
             self.active?.send(m)
+        }
+    }
+
+    /// Asks the PC to show its screen, now and whenever it connects again.
+    public func viewScreen(_ on: Bool) {
+        queue.async {
+            self.wantsScreen = on
+            self.active?.send(.view(on))
+            if !on { self.screen?.close() }
         }
     }
 
@@ -175,9 +192,22 @@ public final class BridgeServer {
             old?.close()
             self.clip = .init()
             self.stateChanged(.connected(info))
+            if self.wantsScreen { peer.send(.view(true)) }
+        }
+        peer.becameScreen = { [weak self, weak peer] info in
+            guard let self, let peer else { return }
+            self.pending.removeAll { $0 === peer }
+            guard self.wantsScreen, self.active != nil else { peer.close(); return }
+            let old = self.screen
+            self.screen = peer
+            if old !== peer { old?.close() }
+            self.picture = Data()
+            self.screenOpened(info)
         }
         peer.message = { [weak self, weak peer] m in
-            guard let self, self.active === peer else { return }
+            guard let self, let peer else { return }
+            if self.screen === peer { self.takePicture(m, peer); return }
+            guard self.active === peer else { return }
             switch m {
             case .clipBegin, .clipData: if let s = self.clip.take(m) { self.receivedText(s) }
             default: self.received(m)
@@ -188,15 +218,29 @@ public final class BridgeServer {
         peer.closed = { [weak self, weak peer] in
             guard let self, let peer else { return }
             self.pending.removeAll { $0 === peer }
-            if self.active === peer { self.active = nil; self.stateChanged(.waiting) }
+            if self.active === peer { self.active = nil; self.screen?.close(); self.stateChanged(.waiting) }
+            if self.screen === peer { self.screen = nil; self.screenClosed() }
         }
         peer.start()
+    }
+
+    private func takePicture(_ m: Message, _ peer: Peer) {
+        guard case .picture(let part, let last, let key) = m else { return }
+        picture += part
+        guard picture.count < 16 << 20 else { peer.close(); return }
+        guard last else { return }
+        peer.send(.gotPicture)
+        let whole = picture
+        picture = Data()
+        pictureReceived(whole, key)
     }
 }
 
 private final class Peer {
     private let conn: NWConnection, psk: PairingKey, queue: DispatchQueue
     private var channel: SecureChannel?
+    private var isScreen = false
+    var becameScreen: (ClientInfo) -> Void = { _ in }
     private var isAuthenticated = false, isClosed = false, sending = false
     private var outbox: [Message] = [], bulk: ArraySlice<Message> = []
     private var lastReceived = DispatchTime.now()
@@ -281,6 +325,7 @@ private final class Peer {
                 return
             }
         }
+        if case .moveAbsolute = m, case .moveAbsolute? = outbox.last { outbox[outbox.count - 1] = m; return }
         outbox.append(m)
         flush()
     }
@@ -319,7 +364,7 @@ private final class Peer {
         read(2) { [weak self] h in
             guard let self else { return }
             let n = Int(h[h.startIndex]) | Int(h[h.startIndex + 1]) << 8
-            guard n > 16, n <= 1024 else { self.close(); return }
+            guard n > 16, n <= (self.isScreen ? 65535 : 1024) else { self.close(); return }
             self.read(n) { [weak self] body in
                 guard let self else { return }
                 guard let plain = try? self.channel!.open(body) else {
@@ -335,7 +380,8 @@ private final class Peer {
     private func received(_ m: Message?) {
         lastReceived = .now()
         switch m {
-        case .clientInfo(let info): isAuthenticated = true; authenticated(info)
+        case .clientInfo(let info) where !isScreen: isAuthenticated = true; authenticated(info)
+        case .screenInfo(let info) where isScreen || !isAuthenticated: isAuthenticated = true; isScreen = true; becameScreen(info)
         case .ping(let t): send(.pong(t))
         case .pong, nil: break
         case let m?: message(m)

@@ -22,7 +22,7 @@ sealed class MainForm : Form
     CancellationTokenSource? running, pairing;
     TaskCompletionSource<bool>? answer;
     ClientStatus? last;
-    bool quitting, explained;
+    bool quitting, explained, showing;
 
     public bool IsConfigured { get; }
 
@@ -206,6 +206,9 @@ sealed class MainForm : Form
         raw.Leaving += Leave;
         raw.Displaced += client.SendDisplaced;
         stop.Token.Register(() => { raw.Leaving -= Leave; raw.Displaced -= client.SendDisplaced; });
+        var sender = new ScreenSender(psk, Port);
+        sender.Showing += on => { Log.Write(on ? "showing the screen" : "not showing the screen"); Post(() => { if (running == stop) { showing = on; ShowStatus(last is { } l ? Describe(l) : status.Text, last); } }); };
+        client.ViewWanted += mac => { if (mac is null) sender.Stop(); else sender.Start(mac); };
         client.StatusChanged += s => Log.Write($"status {s}");
         client.StatusChanged += s => Post(() =>
         {
@@ -234,6 +237,7 @@ sealed class MainForm : Form
         if (running is null) return;
         running.Cancel();
         running = null;
+        showing = false;
         host.Enabled = key.Enabled = true;
         ShowStatus("연결을 끊었습니다.", null);
     }
@@ -241,8 +245,9 @@ sealed class MainForm : Form
     void ShowStatus(string text, ClientStatus? s)
     {
         last = s;
+        if (showing && s is not null) text = "맥에 이 화면을 보여주는 중. " + text;
         status.Text = trayStatus.Text = text;
-        tray.Text = "DeskBridge: " + s switch
+        tray.Text = (showing ? "화면을 맥에 보여주는 중: " : "DeskBridge: ") + s switch
         {
             ClientStatus.Connected => "연결됨", ClientStatus.Controlling => "맥이 조작하는 중", null => "연결 안 함", _ => "맥을 기다리는 중",
         };
