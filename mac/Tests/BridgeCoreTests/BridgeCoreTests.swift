@@ -1,0 +1,158 @@
+import CoreGraphics
+import Foundation
+import Network
+import Testing
+@testable import BridgeCore
+
+@Test func pairingKeyRoundTrip() {
+    for _ in 0..<200 {
+        let k = PairingKey.random()
+        #expect(PairingKey(k.text) == k)
+        #expect(PairingKey(k.text.lowercased().replacingOccurrences(of: "-", with: " ")) == k)
+    }
+    #expect(PairingKey("abc") == nil)
+}
+
+@Test func messagesRoundTrip() {
+    let all: [Message] = [
+        .clientInfo(.init(left: -1920, top: 0, width: 4480, height: 1440)), .ping(7), .pong(.max), .activate, .deactivate,
+        .leave(y: 40000), .filler(1000), .prefer([192, 168, 0, 7]), .config(side: .left, macShortcuts: true),
+        .moveRelative(dx: -3, dy: 900), .moveAbsolute(x: 65535, y: 2), .button(4, down: true),
+        .scroll(dx: -120, dy: 1), .key(usage: 0xE7, down: false),
+    ]
+    for m in all { #expect(Message.decode(m.encode()) == m) }
+    #expect(Message.decode(Data([0x20, 1])) == nil)
+    #expect(Message.decode(Data()) == nil)
+}
+
+@Test func channelRejectsWrongKeyTamperingAndReplay() throws {
+    func pair(_ a: PairingKey, _ b: PairingKey) throws -> (SecureChannel, SecureChannel) {
+        let c = Handshake(), s = Handshake()
+        return (try c.finish(peerHello: s.hello, psk: a, isServer: false), try s.finish(peerHello: c.hello, psk: b, isServer: true))
+    }
+    let k = PairingKey.random()
+    var (c, s) = try pair(k, k)
+    let f = try c.seal(Data("hi".utf8)).dropFirst(2)
+    #expect(try s.open(Data(f)) == Data("hi".utf8))
+    #expect(throws: (any Error).self) { try s.open(Data(f)) }
+    var g = Data(try c.seal(Data("x".utf8)).dropFirst(2)); g[0] ^= 1
+    #expect(throws: (any Error).self) { try s.open(g) }
+    var (c2, s2) = try pair(k, .random())
+    let h = Data(try c2.seal(Data("x".utf8)).dropFirst(2))
+    #expect(throws: (any Error).self) { try s2.open(h) }
+}
+
+@Test func keyMapHasNoDuplicateUsages() {
+    #expect(Set(KeyMap.hid.values).count == KeyMap.hid.count)
+}
+
+final class RouterRig {
+    let r = InputRouter()
+    var sent: [Message] = [], connected = true
+    init() { r.canActivate = { [unowned self] in connected }; r.send = { [unowned self] in sent.append($0) } }
+    func key(_ c: UInt16, _ down: Bool, chord: Bool = false, rep: Bool = false) -> Bool {
+        r.handle(.key(code: c, down: down, isRepeat: rep, chord: chord))
+    }
+    /// Returns whether the Mac was denied any modifier release.
+    func pressToggle() -> [Bool] {
+        [key(59, true), key(58, true), key(55, true), key(49, true, chord: true), key(49, false, chord: true),
+         key(59, false), key(58, false), key(55, false)]
+    }
+}
+
+@Test func hotkeyLeavesNoStuckModifiers() {
+    let t = RouterRig()
+    // Into Windows: the Mac sees modifiers go down and up, never Space.
+    #expect(t.pressToggle() == [false, false, false, true, true, false, false, false])
+    #expect(t.r.isRemote)
+    #expect(t.sent == [.activate])
+    t.sent = []
+    // Back to the Mac: Windows gets the presses then Deactivate; the Mac sees nothing at all.
+    #expect(t.pressToggle() == Array(repeating: true, count: 8))
+    #expect(!t.r.isRemote)
+    #expect(t.sent == [.key(usage: 0xE0, down: true), .key(usage: 0xE2, down: true), .key(usage: 0xE3, down: true), .deactivate])
+}
+
+@Test func remoteForwardsAndLocalPasses() {
+    let t = RouterRig()
+    #expect(!t.r.handle(.move(dx: 1, dy: 1)))
+    #expect(!t.key(0, true)); #expect(!t.key(0, false))
+    #expect(t.sent.isEmpty)
+    t.r.setRemote(true); t.sent = []
+    #expect(t.key(0, true)); #expect(t.key(0, true, rep: true)); #expect(t.key(0, false))
+    #expect(t.r.handle(.button(0, down: true)))
+    #expect(t.r.handle(.scroll(dx: 0, dy: 0.6))); #expect(t.r.handle(.scroll(dx: 0, dy: 0.6)))
+    #expect(t.sent == [.key(usage: 4, down: true), .key(usage: 4, down: true), .key(usage: 4, down: false),
+                       .button(0, down: true), .scroll(dx: 0, dy: 1)])
+    t.r.setRemote(false)
+    #expect(t.r.handle(.button(0, down: false)))  // its press never reached the Mac
+    #expect(!t.r.handle(.button(0, down: true)))
+}
+
+@Test func escapeAndDisconnectedToggle() {
+    let t = RouterRig()
+    t.connected = false
+    #expect(t.key(49, true, chord: true)); #expect(!t.r.isRemote)
+    t.connected = true
+    #expect(!t.key(53, true, chord: true))  // Esc chord belongs to the Mac while local
+    _ = t.key(53, false)
+    t.r.setRemote(true)
+    t.connected = false  // leaving must work even without a connection
+    #expect(t.key(53, true, chord: true)); #expect(!t.r.isRemote)
+}
+
+@Test func capsLockIsHangulOnWindowsOnly() {
+    let t = RouterRig()
+    #expect(!t.r.handle(.capsLock)); #expect(t.sent.isEmpty)
+    t.r.setRemote(true); t.sent = []
+    #expect(t.r.handle(.capsLock))
+    #expect(t.sent == [.key(usage: 0x90, down: true), .key(usage: 0x90, down: false)])
+}
+
+@Test func edgeNeedsADeliberatePushAtTheOuterEdge() {
+    let e = EdgeDetector(), main = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    e.update(side: .right, displays: [main])
+    let edge = CGPoint(x: 999, y: 400)
+    #expect(e.push(at: edge, dx: 30, time: 0) == nil)
+    #expect(e.push(at: edge, dx: 30, time: 0.01) == 0.5)
+    // Slow taps, moving back, and moves away from the edge do not add up.
+    #expect(e.push(at: edge, dx: 30, time: 1) == nil); #expect(e.push(at: edge, dx: 30, time: 2) == nil)
+    #expect(e.push(at: edge, dx: -1, time: 2.01) == nil); #expect(e.push(at: edge, dx: 30, time: 2.02) == nil)
+    #expect(e.push(at: CGPoint(x: 500, y: 400), dx: 500, time: 2.03) == nil)
+    e.pause(until: 2.5)
+    #expect(e.push(at: edge, dx: 500, time: 2.4) == nil); #expect(e.push(at: edge, dx: 50, time: 2.6) == 0.5)
+    let back = e.returnPoint(0.25)!
+    #expect(main.contains(back) && back.x > 990 && back.y == 200)
+    #expect(e.entryX == 0)
+
+    // With a second display to the right, only that one's edge counts.
+    let second = CGRect(x: 1000, y: 0, width: 500, height: 400)
+    e.update(displays: [main, second])
+    #expect(e.push(at: CGPoint(x: 999, y: 100), dx: 100, time: 3) == nil)
+    #expect(e.push(at: CGPoint(x: 999, y: 600), dx: 100, time: 4) == 0.75)  // nothing beside it here
+    #expect(e.push(at: CGPoint(x: 1499, y: 100), dx: 100, time: 5) == 0.25)
+
+    e.update(side: .left)
+    #expect(e.push(at: CGPoint(x: 0, y: 80), dx: -50, time: 6) == 0.1)
+    #expect(e.entryX == 65535)
+    e.update(side: ScreenSide.none)
+    #expect(e.push(at: CGPoint(x: 0, y: 80), dx: -50, time: 7) == nil)
+}
+
+@Test func enteringThroughTheEdgePlacesTheCursor() {
+    let t = RouterRig()
+    t.r.setRemote(true, entry: (0, 1234))
+    #expect(t.sent == [.activate, .moveAbsolute(x: 0, y: 1234)])
+}
+
+@Test func fractionsOfAMoveAddUp() {
+    let t = RouterRig()
+    t.r.setRemote(true); t.sent = []
+    for _ in 0..<10 { _ = t.r.handle(.move(dx: 0.5, dy: -0.25)) }
+    var x = 0, y = 0
+    for case .moveRelative(let dx, let dy) in t.sent { x += Int(dx); y += Int(dy) }
+    #expect(x == 5 && y == -2)
+    t.r.setSpeed(2); t.sent = []
+    _ = t.r.handle(.move(dx: 3, dy: 0))
+    #expect(t.sent == [.moveRelative(dx: 6, dy: 0)] || t.sent == [.moveRelative(dx: 6, dy: -1)])
+}

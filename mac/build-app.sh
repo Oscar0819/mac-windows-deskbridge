@@ -1,0 +1,28 @@
+#!/bin/zsh
+# Builds build/DeskBridge.app. A stable signature keeps the Accessibility permission across rebuilds.
+set -euo pipefail
+cd "$(dirname "$0")"
+swift build -c release --product DeskBridge
+app=build/DeskBridge.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS"
+cp "$(swift build -c release --show-bin-path)/DeskBridge" "$app/Contents/MacOS/"
+cat > "$app/Contents/Info.plist" <<'P'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.deskbridge.mac</string>
+<key>CFBundleName</key><string>DeskBridge</string>
+<key>CFBundleExecutable</key><string>DeskBridge</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+</dict></plist>
+P
+id=$(security find-identity -v -p codesigning | awk '/Apple Development/{print $2; exit}')
+[[ -n "$id" ]] || echo "서명 인증서가 없어 임시 서명합니다. 다시 빌드하면 손쉬운 사용 권한을 다시 허용해야 합니다."
+codesign --force --options runtime --sign "${id:--}" "$app"
+codesign --verify --strict "$app"
+echo "완료: $PWD/$app"

@@ -1,0 +1,47 @@
+// Interop check without touching real input: BridgeTestServer <port> <key>
+// Sends one of every message to the first client that authenticates, then exits.
+// With a fourth argument "bench", sends a mouse move every 8 ms for 7 s instead (see Probe);
+// a fifth argument picks the network service class, a sixth the fillers per second.
+import BridgeCore
+import Foundation
+import Network
+
+let args = CommandLine.arguments
+guard args.count >= 3, let port = UInt16(args[1]), let key = PairingKey(args[2]) else {
+    print("usage: BridgeTestServer <port> <key>"); exit(2)
+}
+let bench = args.count > 3 && args[3] == "bench"
+var timer: DispatchSourceTimer?
+let classes: [String: NWParameters.ServiceClass] = ["besteffort": .bestEffort, "voice": .interactiveVoice]
+let server = BridgeServer(port: port, psk: key, serviceClass: classes[args.count > 4 ? args[4] : ""] ?? .interactiveVideo)
+server.fillersPerSecond = args.count > 5 ? Int(args[5])! : 500
+server.received = { print("RECEIVED \($0)") }
+server.rejected = { print("REJECTED"); exit(3) }
+server.stateChanged = { state in
+    print("STATE \(state)")
+    guard case .connected = state else { return }
+    if bench {
+        server.send(.activate)
+        let t = DispatchSource.makeTimerSource(flags: .strict, queue: DispatchQueue(label: "bench", qos: .userInteractive))
+        var left = 875
+        t.schedule(deadline: .now() + 0.5, repeating: .milliseconds(8), leeway: .nanoseconds(0))
+        t.setEventHandler {
+            server.send(.moveRelative(dx: 1, dy: 0))
+            left -= 1
+            if left == 0 { t.cancel(); server.send(.deactivate); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { exit(0) } }
+        }
+        t.resume()
+        timer = t
+        return
+    }
+    let script: [Message] = [
+        .config(side: .left, macShortcuts: true), .activate, .moveRelative(dx: -5, dy: 300), .moveAbsolute(x: 65535, y: 1), .button(0, down: true),
+        .button(0, down: false), .scroll(dx: -120, dy: 240), .key(usage: 0x04, down: true),
+        .key(usage: 0x04, down: false), .key(usage: 0xE3, down: true), .deactivate,
+    ]
+    script.forEach(server.send)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { exit(0) }
+}
+setvbuf(stdout, nil, _IOLBF, 0)
+server.start()
+dispatchMain()
