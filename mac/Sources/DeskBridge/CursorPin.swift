@@ -6,6 +6,7 @@ import AppKit
 final class CursorPin {
     private let lock = NSLock()
     private var saved: CGPoint?
+    private let source = CGEventSource(stateID: .combinedSessionState)
 
     init() {
         // CGDisplayHideCursor only works for the front app unless this private window-server property is set.
@@ -16,6 +17,16 @@ final class CursorPin {
         if let a = dlsym(all, "_CGSDefaultConnection"), let b = dlsym(all, "CGSSetConnectionProperty") {
             let cid = unsafeBitCast(a, to: DefaultConnection.self)()
             _ = unsafeBitCast(b, to: SetProperty.self)(cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+        }
+        keepMouseAlive()
+    }
+
+    /// Keeps the real mouse working right after we post a move of our own.
+    private func keepMouseAlive() {
+        guard let source else { return }
+        source.localEventsSuppressionInterval = 0
+        for s in [CGEventSuppressionState.eventSuppressionStateSuppressionInterval, .eventSuppressionStateRemoteMouseDrag] {
+            source.setLocalEventsFilterDuringSuppressionState([.permitLocalMouseEvents, .permitLocalKeyboardEvents, .permitSystemDefinedEvents], state: s)
         }
     }
 
@@ -33,8 +44,13 @@ final class CursorPin {
         lock.lock(); defer { lock.unlock() }
         guard let p = saved else { return }
         saved = nil
-        CGWarpMouseCursorPosition(point ?? p)
         CGAssociateMouseAndMouseCursorPosition(1)
+        // A posted move instead of a warp: after a warp macOS may ignore the real mouse for a quarter of a second.
+        if let e = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point ?? p, mouseButton: .left) {
+            e.post(tap: .cgSessionEventTap)
+        } else {
+            CGWarpMouseCursorPosition(point ?? p)
+        }
         CGDisplayShowCursor(CGMainDisplayID())
     }
 }

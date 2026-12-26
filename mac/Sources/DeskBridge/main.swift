@@ -48,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Log.write(remote ? "-> Windows" : "-> Mac")
             if remote { cursor.engage() } else { cursor.release(to: returnPoint) }
             returnPoint = nil
-            if !remote { edge.pause(until: Double(DispatchTime.now().uptimeNanoseconds) / 1e9 + 0.15) }
+            if !remote { edge.cursorJumped() }
             DispatchQueue.main.async {
                 if remote, self.sharesClipboard, let text = self.clipboard.takeNew() {
                     Log.write("sending clipboard text")

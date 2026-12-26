@@ -5,7 +5,8 @@ import Foundation
 struct RemoteCursor {
     private let screen: ClientInfo, side: ScreenSide, entered: Double
     private var x: Double, y: Double
-    private var edge = EdgePush()
+    /// Lighter than on the way out: there is rarely anything to aim for at the edge that faces the Mac.
+    private var edge = EdgePush(slow: 12, fast: 4)
     private var beyond = 0.0
 
     private var maxX: Double { Double(screen.width - 1) }
@@ -28,7 +29,7 @@ struct RemoteCursor {
         y = min(max(y + Double(dy), 0), maxY)
         let over = side == .right ? -nx : nx - maxX
         // Just after entering, a stray backward move must not send the cursor straight home.
-        guard over > 0, outward > 0, !holding, time - entered > 0.25 else { edge.reset(); beyond = 0; return nil }
+        guard over > 0, outward > 0, !holding, time - entered > 0.05 else { edge.reset(); beyond = 0; return nil }
         beyond += over
         return edge.push(over, time: time) ? (y / maxY, beyond) : nil
     }

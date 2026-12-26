@@ -119,7 +119,7 @@ final class RouterRig {
     #expect(e.push(at: edge, dx: 30, time: 1) == nil); #expect(e.push(at: edge, dx: 30, time: 2) == nil)
     #expect(e.push(at: edge, dx: -1, time: 2.01) == nil); #expect(e.push(at: edge, dx: 30, time: 2.2) == nil)
     #expect(e.push(at: CGPoint(x: 500, y: 400), dx: 500, time: 2.21) == nil)
-    e.pause(until: 2.5)
+    e.cursorJumped()
     #expect(e.push(at: edge, dx: 500, time: 2.4) == nil); #expect(e.push(at: edge, dx: 50, time: 2.6)?.y == 0.5)
     let back = e.returnPoint(0.25)!
     #expect(main.contains(back) && back.x > 990 && back.y == 200)
@@ -152,7 +152,7 @@ final class RouterRig {
     let out = e.push(at: at(999), dx: 20, time: 0.024)
     #expect(out?.carry == 14)
     // Creeping up to the edge: nothing until 40 points were pushed, and all of them are carried.
-    e.pause(until: 1)
+    e.cursorJumped()
     var n = 0, slow: (y: Double, carry: Double)?
     #expect(e.push(at: at(999), dx: 1, time: 2) == nil)
     while slow == nil, n < 100 { n += 1; slow = e.push(at: at(999), dx: 2, time: 2 + Double(n) * 0.008) }
@@ -175,6 +175,10 @@ final class RouterRig {
     #expect(t.r.isRemote && back.isEmpty)   // 20 pixels left
     move(-50)
     #expect(!t.r.isRemote && back.count == 1 && back[0].1 == 30 && abs(back[0].0 - 0.555) < 0.01)
+
+    // A quick flick in and out again is not held up.
+    now = 5; enter(); for _ in 0..<8 { move(30) }; for _ in 0..<7 { move(-40) }
+    #expect(!t.r.isRemote && now < 5.13)
 
     // Not while dragging, and not on a guess once something else moved the cursor.
     now = 10; enter(); now = 11

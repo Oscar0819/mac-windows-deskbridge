@@ -81,6 +81,20 @@ final class EventTap {
         watchdog = t
     }
 
+    private var wasRemote = false, backAt = 0.0, lastAt = 0.0, longest = 0.0, count = 0
+    /// Logs whether the mouse kept reporting evenly in the first 0.3 s after coming back.
+    private func noteReturn() {
+        let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9, remote = router.isRemote
+        defer { wasRemote = remote; lastAt = now }
+        if wasRemote, !remote { backAt = lastAt; longest = 0; count = 0 }
+        guard backAt > 0 else { return }
+        longest = max(longest, now - lastAt); count += 1
+        if remote || now - backAt > 0.3 {
+            Log.write("after coming back: \(count) moves, longest gap \(Int(longest * 1000)) ms")
+            backAt = 0
+        }
+    }
+
     private var edgeEvents = 0, edgeDelta = 0.0, edgeLogged = 0.0
     /// Once a second while the cursor rests against the edge: what the system reports there.
     private func noteEdge(_ e: CGEvent) {
@@ -127,6 +141,7 @@ final class EventTap {
             return router.handle(.button(UInt8(n), down: type == .otherMouseDown))
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             if type == .mouseMoved, !router.isRemote { noteEdge(e) }
+            noteReturn()
             // Only plain moves: a drag must not leave the screen it started on.
             if type == .mouseMoved, !router.isRemote, let out = edge.push(
                 at: e.location, dx: e.getDoubleValueField(.mouseEventDeltaX),

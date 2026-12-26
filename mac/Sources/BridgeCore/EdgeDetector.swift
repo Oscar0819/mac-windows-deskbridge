@@ -7,7 +7,7 @@ public final class EdgeDetector {
     private var side = ScreenSide.none
     private var displays: [CGRect] = []
     private var lastDisplay: CGRect?
-    private var edge = EdgePush(), beyond = 0.0, last: CGPoint?, pausedUntil = 0.0
+    private var edge = EdgePush(), beyond = 0.0, last: CGPoint?, skipNext = false
     /// The cursor is on its way to the edge and will reach it within about half a second.
     public var approaching: () -> Void = {}
 
@@ -20,8 +20,8 @@ public final class EdgeDetector {
         edge.reset()
     }
 
-    /// Ignores pushes briefly. After the cursor is put back on the Mac, macOS reports that jump as a move.
-    public func pause(until time: Double) { lock.lock(); pausedUntil = time; edge = EdgePush(); last = nil; lock.unlock() }
+    /// Call when the cursor was put back on the Mac: macOS adds that jump to the next move it reports.
+    public func cursorJumped() { lock.lock(); skipNext = true; edge = EdgePush(); beyond = 0; last = nil; lock.unlock() }
 
     /// Call for every move. Once the push is strong enough, returns how far down the edge (0-1) to enter Windows
     /// and how far the hand already moved past the edge, so that Windows can continue from there.
@@ -29,7 +29,8 @@ public final class EdgeDetector {
         lock.lock(); defer { lock.unlock() }
         let before = last
         last = p
-        guard side != .none, time >= pausedUntil else { return nil }
+        if skipNext { skipNext = false; return nil }
+        guard side != .none else { return nil }
         let outward = side == .right ? dx : -dx
         edge.moved(outward, time: time)
         guard outward > 0 else { edge.reset(); beyond = 0; return nil }

@@ -3,14 +3,17 @@ import Foundation
 /// Adds up pushing against a screen edge. A slow push needs some effort, so that reaching for a scroll bar does
 /// not switch; a cursor that arrives with speed goes nearly straight through.
 struct EdgePush {
-    static let slow = (speed: 500.0, resistance: 40.0), fast = (speed: 1500.0, resistance: 8.0)
+    static let slowSpeed = 500.0, fastSpeed = 1500.0
+    let slowResistance: Double, fastResistance: Double
     private var total = 0.0, lastPush = -1.0, lastMove = 0.0
     /// Points per second towards the edge, over about the last 40 ms.
     private(set) var speed = 0.0
 
+    init(slow: Double = 40, fast: Double = 8) { slowResistance = slow; fastResistance = fast }
+
     var resistance: Double {
-        let part = min(max((speed - Self.slow.speed) / (Self.fast.speed - Self.slow.speed), 0), 1)
-        return Self.slow.resistance + part * (Self.fast.resistance - Self.slow.resistance)
+        let part = min(max((speed - Self.slowSpeed) / (Self.fastSpeed - Self.slowSpeed), 0), 1)
+        return slowResistance + part * (fastResistance - slowResistance)
     }
 
     /// Call for every move, at the edge or not.
