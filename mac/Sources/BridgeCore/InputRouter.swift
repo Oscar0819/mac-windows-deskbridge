@@ -28,6 +28,33 @@ public final class InputRouter {
     private var speed = 1.0
     public func setSpeed(_ s: Double) { lock.lock(); speed = s; lock.unlock() }
 
+    private var screen: ClientInfo?, side = ScreenSide.none
+    private var cursor: RemoteCursor?
+    private var entered = 0.0
+    /// Seconds from any fixed start; replaceable for tests.
+    public var clock: () -> Double = { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+
+    /// What the Windows desktop looks like and where it is, to know when its cursor is pushed out.
+    public func update(screen: ClientInfo?) { lock.lock(); self.screen = screen; lock.unlock() }
+    public func update(side: ScreenSide) { lock.lock(); self.side = side; cursor = nil; lock.unlock() }
+    /// Windows' cursor is not where our moves put it; from here on Windows says when it is pushed out.
+    public func lostCursor() { lock.lock(); cursor = nil; lock.unlock() }
+
+    /// Called just before returning through the edge: how far down (0-1) and how many Mac points past it.
+    public var returning: (_ y: Double, _ carry: Double) -> Void = { _, _ in }
+
+    /// Windows reported the push. One left over from the previous visit is ignored.
+    public func windowsPushedOut(_ y: Double) {
+        lock.lock(); defer { lock.unlock() }
+        guard remote, clock() - entered > 0.4 else { return }
+        comeBack(y, 0)
+    }
+
+    private func comeBack(_ y: Double, _ carry: Double) {
+        returning(y, carry)
+        setRemote(false)
+    }
+
     public var canActivate: () -> Bool = { false }
     public var send: (Message) -> Void = { _ in }
     /// Called synchronously, before the event that caused the change returns.
@@ -43,6 +70,11 @@ public final class InputRouter {
         guard on != remote, !on || canActivate() else { return }
         remote = on
         scrollX = 0; scrollY = 0; moveX = 0; moveY = 0
+        entered = clock()
+        cursor = nil
+        if on, let entry, let screen {
+            cursor = RemoteCursor(screen: screen, side: side, entryY: Double(entry.y) / 65535, time: entered)
+        }
         send(on ? .activate : .deactivate)
         if on, let entry { send(.moveAbsolute(x: entry.x, y: entry.y)) }
         if !on {
@@ -78,7 +110,11 @@ public final class InputRouter {
             let x = Int16(clamping: Int(moveX)), y = Int16(clamping: Int(moveY))
             moveX = moveX.truncatingRemainder(dividingBy: 1)
             moveY = moveY.truncatingRemainder(dividingBy: 1)
-            if x != 0 || y != 0 { send(.moveRelative(dx: x, dy: y)) }
+            guard x != 0 || y != 0 else { return true }
+            send(.moveRelative(dx: x, dy: y))
+            if let out = cursor?.move(x, y, holding: buttons.values.contains(.windows), time: clock()) {
+                comeBack(out.y, out.carry / speed)
+            }
             return true
         case .scroll(let dx, let dy):
             guard remote else { return false }

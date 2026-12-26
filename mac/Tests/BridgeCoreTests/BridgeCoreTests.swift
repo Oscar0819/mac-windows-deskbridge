@@ -16,7 +16,7 @@ import Testing
 @Test func messagesRoundTrip() {
     let all: [Message] = [
         .clientInfo(.init(left: -1920, top: 0, width: 4480, height: 1440)), .ping(7), .pong(.max), .activate, .deactivate,
-        .leave(y: 40000), .filler(1000), .prefer([192, 168, 0, 7]), .config(side: .left, macShortcuts: true, shareClipboard: true), .clipBegin(bytes: 70000), .clipData(Data([1, 2])),
+        .leave(y: 40000), .filler(1000), .prefer([192, 168, 0, 7]), .config(side: .left, macShortcuts: true, shareClipboard: true), .clipBegin(bytes: 70000), .clipData(Data([1, 2])), .displaced,
         .moveRelative(dx: -3, dy: 900), .moveAbsolute(x: 65535, y: 2), .button(4, down: true),
         .scroll(dx: -120, dy: 1), .key(usage: 0xE7, down: false),
     ]
@@ -114,13 +114,13 @@ final class RouterRig {
     e.update(side: .right, displays: [main])
     let edge = CGPoint(x: 999, y: 400)
     #expect(e.push(at: edge, dx: 30, time: 0) == nil)
-    #expect(e.push(at: edge, dx: 30, time: 0.01) == 0.5)
+    #expect(e.push(at: edge, dx: 30, time: 0.01)?.y == 0.5)
     // Slow taps, moving back, and moves away from the edge do not add up.
     #expect(e.push(at: edge, dx: 30, time: 1) == nil); #expect(e.push(at: edge, dx: 30, time: 2) == nil)
-    #expect(e.push(at: edge, dx: -1, time: 2.01) == nil); #expect(e.push(at: edge, dx: 30, time: 2.02) == nil)
-    #expect(e.push(at: CGPoint(x: 500, y: 400), dx: 500, time: 2.03) == nil)
+    #expect(e.push(at: edge, dx: -1, time: 2.01) == nil); #expect(e.push(at: edge, dx: 30, time: 2.2) == nil)
+    #expect(e.push(at: CGPoint(x: 500, y: 400), dx: 500, time: 2.21) == nil)
     e.pause(until: 2.5)
-    #expect(e.push(at: edge, dx: 500, time: 2.4) == nil); #expect(e.push(at: edge, dx: 50, time: 2.6) == 0.5)
+    #expect(e.push(at: edge, dx: 500, time: 2.4) == nil); #expect(e.push(at: edge, dx: 50, time: 2.6)?.y == 0.5)
     let back = e.returnPoint(0.25)!
     #expect(main.contains(back) && back.x > 990 && back.y == 200)
     #expect(e.entryX == 0)
@@ -129,14 +129,61 @@ final class RouterRig {
     let second = CGRect(x: 1000, y: 0, width: 500, height: 400)
     e.update(displays: [main, second])
     #expect(e.push(at: CGPoint(x: 999, y: 100), dx: 100, time: 3) == nil)
-    #expect(e.push(at: CGPoint(x: 999, y: 600), dx: 100, time: 4) == 0.75)  // nothing beside it here
-    #expect(e.push(at: CGPoint(x: 1499, y: 100), dx: 100, time: 5) == 0.25)
+    #expect(e.push(at: CGPoint(x: 999, y: 600), dx: 100, time: 4)?.y == 0.75)  // nothing beside it here
+    #expect(e.push(at: CGPoint(x: 1499, y: 100), dx: 100, time: 5)?.y == 0.25)
 
     e.update(side: .left)
-    #expect(e.push(at: CGPoint(x: 0, y: 80), dx: -50, time: 6) == 0.1)
+    #expect(e.push(at: CGPoint(x: 0, y: 80), dx: -50, time: 6)?.y == 0.1)
     #expect(e.entryX == 65535)
     e.update(side: ScreenSide.none)
     #expect(e.push(at: CGPoint(x: 0, y: 80), dx: -50, time: 7) == nil)
+}
+
+@Test func speedCarriesThroughTheEdge() {
+    let e = EdgeDetector(), main = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    e.update(side: .right, displays: [main])
+    var warned = 0
+    e.approaching = { warned += 1 }
+    func at(_ x: Double) -> CGPoint { CGPoint(x: x, y: 400) }
+    // Arriving fast: 20 points at the edge are enough, and the 14 beyond it are not lost.
+    #expect(e.push(at: at(954), dx: 20, time: 0) == nil); #expect(e.push(at: at(974), dx: 20, time: 0.008) == nil)
+    #expect(e.push(at: at(994), dx: 20, time: 0.016) == nil)
+    #expect(warned > 0)
+    let out = e.push(at: at(999), dx: 20, time: 0.024)
+    #expect(out?.carry == 14)
+    // Creeping up to the edge: nothing until 40 points were pushed, and all of them are carried.
+    e.pause(until: 1)
+    var n = 0, slow: (y: Double, carry: Double)?
+    #expect(e.push(at: at(999), dx: 1, time: 2) == nil)
+    while slow == nil, n < 100 { n += 1; slow = e.push(at: at(999), dx: 2, time: 2 + Double(n) * 0.008) }
+    #expect(n >= 19 && n <= 20 && slow!.carry >= 18)
+    #expect(e.returnPoint(0.5, carry: 100)!.x == 897 && e.returnPoint(0.5, carry: 1e6)!.x >= 500)
+}
+
+@Test func comesBackFromWindowsWithoutWaiting() {
+    let t = RouterRig()
+    var now = 0.0, back: [(Double, Double)] = []
+    t.r.clock = { now }
+    t.r.returning = { back.append(($0, $1)) }
+    t.r.update(screen: ClientInfo(left: 0, top: 0, width: 1920, height: 1080)); t.r.update(side: .right)
+    func enter() { t.r.setRemote(true, entry: (0, 32768)) }
+    func move(_ dx: Double, _ dy: Double = 0) { now += 0.008; _ = t.r.handle(.move(dx: dx, dy: dy)) }
+    enter()
+    move(-100); #expect(t.r.isRemote)  // a stray move just after entering
+    for _ in 0..<60 { move(10, 1) }
+    for _ in 0..<29 { move(-20) }
+    #expect(t.r.isRemote && back.isEmpty)   // 20 pixels left
+    move(-50)
+    #expect(!t.r.isRemote && back.count == 1 && back[0].1 == 30 && abs(back[0].0 - 0.555) < 0.01)
+
+    // Not while dragging, and not on a guess once something else moved the cursor.
+    now = 10; enter(); now = 11
+    _ = t.r.handle(.button(0, down: true)); move(-500); #expect(t.r.isRemote)
+    _ = t.r.handle(.button(0, down: false)); t.r.lostCursor(); move(-500); #expect(t.r.isRemote)
+    t.r.windowsPushedOut(0.25); #expect(!t.r.isRemote && back.last!.0 == 0.25)
+    // A late report from the last visit must not end the new one; the hotkey gives no starting point to reckon from.
+    now = 20; enter(); now = 20.1; t.r.windowsPushedOut(0.5); #expect(t.r.isRemote)
+    t.r.setRemote(false); t.r.setRemote(true); now = 21; move(-5000); #expect(t.r.isRemote)
 }
 
 @Test func enteringThroughTheEdgePlacesTheCursor() {

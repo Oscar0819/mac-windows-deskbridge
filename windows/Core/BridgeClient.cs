@@ -11,6 +11,9 @@ public sealed class BridgeClient(string host, int port, byte[] psk, Func<ScreenI
 {
     static readonly TimeSpan Silence = TimeSpan.FromSeconds(4);
     public event Action<ClientStatus>? StatusChanged;
+    /// <summary>Tells the Mac that something else moved the cursor, so it stops relying on its own reckoning.</summary>
+    public void SendDisplaced() => outbox?.TryWrite([(byte)MessageType.Displaced]);
+
     /// <summary>Clipboard text from the Mac.</summary>
     public event Action<string>? TextReceived;
     volatile System.Threading.Channels.ChannelWriter<byte[]>? outbox;

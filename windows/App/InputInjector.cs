@@ -12,9 +12,14 @@ sealed unsafe partial class InputInjector : IInputSink
     ScreenSide side;
     int pushed;
     long lastPush, activatedAt;
+    /// <summary>Where our own moves left the cursor; null before the first one and once something else moved it.</summary>
+    POINT? expected;
+    bool displaced;
 
     /// <summary>The cursor was pushed against the edge facing the Mac; the value is 0-65535 down the screen.</summary>
     public event Action<ushort>? Leaving;
+    /// <summary>This PC's own mouse or an app moved the cursor. Raised at most once per activation.</summary>
+    public event Action? Displaced;
 
     public void Configure(ScreenSide where, bool macShortcuts)
     {
@@ -28,7 +33,7 @@ sealed unsafe partial class InputInjector : IInputSink
     public void Activate()
     {
         Log.Write("activate");
-        lock (gate) { active = true; leaving = false; pushed = 0; activatedAt = Environment.TickCount64; }
+        lock (gate) { active = true; leaving = false; pushed = 0; activatedAt = Environment.TickCount64; expected = null; displaced = false; }
     }
 
     public void Deactivate()
@@ -52,6 +57,11 @@ sealed unsafe partial class InputInjector : IInputSink
             // Sent as an absolute position: the Mac already applied acceleration, and Windows would add its own.
             if (!active || !GetCursorPos(out var p)) return;
             var s = VirtualScreen();
+            if (!displaced && expected is { } e && (Math.Abs(e.X - p.X) > 2 || Math.Abs(e.Y - p.Y) > 2))
+            {
+                displaced = true;
+                Displaced?.Invoke();
+            }
             MoveTo(p.X + dx, p.Y + dy, s);
             CheckEdge(p.X + dx, p.Y + dy, dx, s);
         }
@@ -87,11 +97,12 @@ sealed unsafe partial class InputInjector : IInputSink
         Leaving?.Invoke((ushort)(Math.Clamp((double)(y - s.Top) / s.Height, 0, 1) * 65535));
     }
 
-    static void MoveTo(int x, int y, ScreenInfo s)
+    void MoveTo(int x, int y, ScreenInfo s)
     {
         if (s.Width <= 0 || s.Height <= 0) return;
         x = Math.Clamp(x, s.Left, s.Left + s.Width - 1);
         y = Math.Clamp(y, s.Top, s.Top + s.Height - 1);
+        expected = new POINT { X = x, Y = y };
         SendMouse(ScreenMath.ToAbsolute(x, s.Left, s.Width), ScreenMath.ToAbsolute(y, s.Top, s.Height), 0,
             0x0001 | 0x8000 | 0x4000);  // MOVE | ABSOLUTE | VIRTUALDESK
     }

@@ -128,11 +128,13 @@ final class EventTap {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             if type == .mouseMoved, !router.isRemote { noteEdge(e) }
             // Only plain moves: a drag must not leave the screen it started on.
-            if type == .mouseMoved, !router.isRemote, let y = edge.push(
-                at: e.location, dx: Double(e.getIntegerValueField(.mouseEventDeltaX)),
+            if type == .mouseMoved, !router.isRemote, let out = edge.push(
+                at: e.location, dx: e.getDoubleValueField(.mouseEventDeltaX),
                 time: Double(DispatchTime.now().uptimeNanoseconds) / 1e9) {
-                router.setRemote(true, entry: (edge.entryX, UInt16(y * 65535)))
-                Log.write("edge push at \(e.location), switched \(router.isRemote)")
+                router.setRemote(true, entry: (edge.entryX, UInt16(out.y * 65535)))
+                // Go on from the edge by what the hand already moved past it.
+                if router.isRemote { _ = router.handle(.move(dx: edge.entryX == 0 ? out.carry : -out.carry, dy: 0)) }
+                Log.write("edge push at \(e.location), carried \(Int(out.carry)), switched \(router.isRemote)")
                 return router.isRemote
             }
             return router.handle(.move(dx: e.getDoubleValueField(.mouseEventDeltaX),

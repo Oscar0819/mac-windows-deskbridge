@@ -48,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Log.write(remote ? "-> Windows" : "-> Mac")
             if remote { cursor.engage() } else { cursor.release(to: returnPoint) }
             returnPoint = nil
-            if !remote { edge.pause(until: Double(DispatchTime.now().uptimeNanoseconds) / 1e9 + 0.3) }
+            if !remote { edge.pause(until: Double(DispatchTime.now().uptimeNanoseconds) / 1e9 + 0.15) }
             DispatchQueue.main.async {
                 if remote, self.sharesClipboard, let text = self.clipboard.takeNew() {
                     Log.write("sending clipboard text")
@@ -63,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         server.stateChanged = { [unowned self] s in
             var isConnected = false
-            if case .connected = s { isConnected = true }
+            if case .connected(let info) = s { isConnected = true; router.update(screen: info) }
             connectedLock.lock(); connected = isConnected; connectedLock.unlock()
             router.setRemote(false)
             Log.write("connection: \(s)")
@@ -75,14 +75,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         server.received = { [unowned self] m in
-            guard case .leave(let y) = m, router.isRemote else { return }
-            Log.write("received leave(\(y))")
-            returnPoint = edge.returnPoint(Double(y) / 65535)
-            router.setRemote(false)
+            switch m {
+            case .leave(let y): router.windowsPushedOut(Double(y) / 65535)
+            case .displaced: Log.write("Windows cursor moved by something else"); router.lostCursor()
+            default: break
+            }
         }
+        router.returning = { [unowned self] y, carry in
+            Log.write("back through the edge, carried \(Int(carry))")
+            returnPoint = edge.returnPoint(y, carry: carry)
+        }
+        edge.approaching = { server.warm() }
         UserDefaults.standard.register(defaults: ["side": Int(ScreenSide.right.rawValue), "macShortcuts": true, "shareClipboard": true, "speed": 1.0])
         router.setSpeed(UserDefaults.standard.double(forKey: "speed"))
         edge.update(side: side)
+        router.update(side: side)
         updateDisplays()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [unowned self] _ in updateDisplays() }
@@ -199,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func chooseSide(_ sender: NSMenuItem) {
         UserDefaults.standard.set(sender.tag, forKey: "side")
         edge.update(side: side)
+        router.update(side: side)
         sendConfig()
     }
 

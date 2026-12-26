@@ -7,7 +7,7 @@ public enum MessageType : byte
 {
     ClientInfo = 0x01, Ping = 0x02, Pong = 0x03, Filler = 0x04,
     Activate = 0x10, Deactivate = 0x11, Leave = 0x12, Config = 0x13, Prefer = 0x14,
-    ClipBegin = 0x15, ClipData = 0x16,
+    ClipBegin = 0x15, ClipData = 0x16, Displaced = 0x17,
     MoveRelative = 0x20, MoveAbsolute = 0x21, Button = 0x22, Scroll = 0x23, Key = 0x30,
 }
 

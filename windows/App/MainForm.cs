@@ -204,7 +204,8 @@ sealed class MainForm : Form
         var client = new BridgeClient(address, Port, psk, InputInjector.VirtualScreen, injector);
         void Leave(ushort y) => client.SendLeave(y);
         raw.Leaving += Leave;
-        stop.Token.Register(() => raw.Leaving -= Leave);
+        raw.Displaced += client.SendDisplaced;
+        stop.Token.Register(() => { raw.Leaving -= Leave; raw.Displaced -= client.SendDisplaced; });
         client.StatusChanged += s => Log.Write($"status {s}");
         client.StatusChanged += s => Post(() =>
         {

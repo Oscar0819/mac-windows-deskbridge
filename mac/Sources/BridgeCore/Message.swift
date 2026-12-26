@@ -24,6 +24,8 @@ public enum Message: Equatable {
     /// Clipboard text follows: this many bytes of UTF-8 in clipData messages.
     case clipBegin(bytes: UInt32)
     case clipData(Data)
+    /// Something other than our moves changed the Windows cursor position.
+    case displaced
     /// A better IPv4 address of this Mac, such as its wired one, in network byte order.
     case prefer([UInt8])
     case moveRelative(dx: Int16, dy: Int16)
@@ -47,6 +49,7 @@ public enum Message: Equatable {
         case .config(let side, let keys, let clip):
             put(UInt8(0x13)); put(side.rawValue); put(UInt8(keys ? 1 : 0)); put(UInt8(clip ? 1 : 0))
         case .clipBegin(let n): put(UInt8(0x15)); put(n)
+        case .displaced: put(UInt8(0x17))
         case .clipData(let bytes): put(UInt8(0x16)); d.append(bytes)
         case .moveRelative(let x, let y): put(UInt8(0x20)); put(x); put(y)
         case .moveAbsolute(let x, let y): put(UInt8(0x21)); put(x); put(y)
@@ -79,6 +82,7 @@ public enum Message: Equatable {
         case (0x12, 3): return .leave(y: get(1, UInt16.self))
         case (0x13, 4): return ScreenSide(rawValue: b[1]).map { .config(side: $0, macShortcuts: b[2] != 0, shareClipboard: b[3] != 0) }
         case (0x15, 5): return .clipBegin(bytes: get(1, UInt32.self))
+        case (0x17, 1): return .displaced
         case (0x16, 2...): return .clipData(Data(b[1...]))
         case (0x20, 5): return .moveRelative(dx: get(1, Int16.self), dy: get(3, Int16.self))
         case (0x21, 5): return .moveAbsolute(x: get(1, UInt16.self), y: get(3, UInt16.self))

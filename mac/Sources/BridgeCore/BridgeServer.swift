@@ -13,11 +13,11 @@ public final class BridgeServer {
     private var listener: NWListener?
     private var active: Peer?
     private var pending: [Peer] = []
-    /// While Windows is being controlled and the mouse moves, this many 1 KB fillers per second go along. A Wi-Fi
+    /// While the mouse moves on Windows or is about to get there, this many 1 KB fillers per second go along. A Wi-Fi
     /// adapter that sees little traffic dozes and gets moves in 100 ms clumps; about 4 Mbit/s keeps it awake.
     public var fillersPerSecond = 500
     private var fillerTimer: DispatchSourceTimer?
-    private var lastMove = DispatchTime.now()
+    private var fillUntil = DispatchTime.now()
     /// Called on the server queue.
     public var stateChanged: (State) -> Void = { _ in }
     /// Called on the server queue for messages from the connected PC that the server does not handle itself.
@@ -49,14 +49,17 @@ public final class BridgeServer {
     public func send(_ m: Message) {
         queue.async {
             switch m {
-            case .activate: self.startFiller()
-            case .deactivate: self.fillerTimer?.cancel(); self.fillerTimer = nil
-            case .moveRelative: self.lastMove = .now()
+            case .activate, .moveRelative: self.fill(for: 2)
+            // The cursor often comes straight back.
+            case .deactivate: self.fillUntil = min(self.fillUntil, .now() + 1)
             default: break
             }
             self.active?.send(m)
         }
     }
+
+    /// Wakes the PC's Wi-Fi ahead of the first moves.
+    public func warm() { queue.async { self.fill(for: 0.7) } }
 
     /// Sends clipboard text in the gaps between input messages.
     public func sendText(_ s: String) {
@@ -105,15 +108,17 @@ public final class BridgeServer {
         s.start()
     }
 
-    private func startFiller() {
-        lastMove = .now()
-        fillerTimer?.cancel()
-        guard fillersPerSecond > 0 else { return }
+    private func fill(for seconds: Double) {
+        guard fillersPerSecond > 0, active != nil else { return }
+        fillUntil = max(fillUntil, .now() + seconds)
+        guard fillerTimer == nil else { return }
         let t = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
         t.schedule(deadline: .now(), repeating: 1 / Double(fillersPerSecond), leeway: .microseconds(200))
         t.setEventHandler { [weak self] in
-            guard let self, DispatchTime.now().uptimeNanoseconds - self.lastMove.uptimeNanoseconds < 2_000_000_000 else { return }
-            self.active?.sendFiller()
+            guard let self else { return }
+            if .now() < self.fillUntil, let peer = self.active { peer.sendFiller(); return }
+            self.fillerTimer?.cancel()
+            self.fillerTimer = nil
         }
         t.resume()
         fillerTimer = t

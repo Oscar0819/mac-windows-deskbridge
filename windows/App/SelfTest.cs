@@ -133,6 +133,16 @@ sealed partial class SelfTest : Form
         input.MoveRelative(-20, 0); input.MoveRelative(-20, 0); input.MoveRelative(-20, 0);
         Check("pushing the edge leaves once", early == 0 && left.Count == 1 && Math.Abs(left[0] - 32768) < 200, string.Join(",", left));
 
+        var moved = 0;
+        input.Displaced += () => moved++;
+        input.Activate();
+        input.MoveAbsolute(20000, 20000);
+        for (var i = 0; i < 100; i++) input.MoveRelative(9, -4);
+        var own = moved;
+        Cursor.Position = new Point(Cursor.Position.X - 50, Cursor.Position.Y + 50);
+        input.MoveRelative(1, 1); input.MoveRelative(1, 1);
+        Check("notices another mouse once", own == 0 && moved == 1, $"own moves {own}, other mouse {moved}");
+
         MoveTo(pad);
         events.Clear();
         for (byte b = 0; b < 5; b++) Tap(b);
