@@ -370,6 +370,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
+// "DeskBridge --login-item on|off" sets the start at login without opening the app, for setup scripts.
+if let i = CommandLine.arguments.firstIndex(of: "--login-item"), i + 1 < CommandLine.arguments.count {
+    let me = SMAppService.mainApp
+    do { if CommandLine.arguments[i + 1] == "on" { try me.register() } else { try me.unregister() } } catch { print(error.localizedDescription) }
+    print(["not registered", "enabled", "needs approval in System Settings", "not found"][min(me.status.rawValue, 3)])
+    exit(me.status == .enabled ? 0 : 1)
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
